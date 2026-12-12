@@ -4,6 +4,7 @@ package integration
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/coppertone/bug-hunter/app/aegis/internal/content"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/exploitable"
@@ -80,7 +81,7 @@ func NewUnifiedScanner(opts ...func(*UnifiedScanner)) (*UnifiedScanner, error) {
 		s.contentAcquirer = acquirer
 	}
 
-	s.platformDetector = platform.NewDetector(30)
+	s.platformDetector = platform.NewDetector(30*time.Second, platform.WithAllowPrivateHosts(false))
 
 	return s, nil
 }
@@ -88,6 +89,7 @@ func NewUnifiedScanner(opts ...func(*UnifiedScanner)) (*UnifiedScanner, error) {
 // ScanTarget performs a comprehensive scan of a target
 func (s *UnifiedScanner) ScanTarget(target Target) ([]UnifiedFinding, error) {
 	var allFindings []UnifiedFinding
+	var contentErr error
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
@@ -106,7 +108,8 @@ func (s *UnifiedScanner) ScanTarget(target Target) ([]UnifiedFinding, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			findings := s.scanContentAndOWASP(target)
+			findings, err := s.scanContentAndOWASP(target)
+			contentErr = err
 			mu.Lock()
 			allFindings = append(allFindings, findings...)
 			mu.Unlock()
@@ -115,7 +118,7 @@ func (s *UnifiedScanner) ScanTarget(target Target) ([]UnifiedFinding, error) {
 
 	wg.Wait()
 
-	return allFindings, nil
+	return allFindings, contentErr
 }
 
 func (s *UnifiedScanner) scanExploitable(target Target) []UnifiedFinding {
@@ -166,12 +169,12 @@ func (s *UnifiedScanner) scanExploitable(target Target) []UnifiedFinding {
 	return findings
 }
 
-func (s *UnifiedScanner) scanContentAndOWASP(target Target) []UnifiedFinding {
+func (s *UnifiedScanner) scanContentAndOWASP(target Target) ([]UnifiedFinding, error) {
 	var findings []UnifiedFinding
 
 	acquiredContent, err := s.contentAcquirer.Acquire(target.URL)
 	if err != nil {
-		return findings
+		return findings, fmt.Errorf("acquire content: %w", err)
 	}
 
 	detection, err := s.platformDetector.Detect(target.URL)
@@ -210,13 +213,13 @@ func (s *UnifiedScanner) scanContentAndOWASP(target Target) []UnifiedFinding {
 		}
 	}
 
-	return findings
+	return findings, nil
 }
 
 // Close cleans up resources
 func (s *UnifiedScanner) Close() error {
 	if s.contentAcquirer != nil {
-		s.contentAcquirer.Close()
+		return s.contentAcquirer.Close()
 	}
 	return nil
 }

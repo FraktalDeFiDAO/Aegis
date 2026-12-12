@@ -110,7 +110,7 @@ func TestUnifiedScanner_scanContentAndOWASP(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	acq, err := content.NewAcquirer(content.WithStrategy(content.StaticOnly))
+	acq, err := content.NewAcquirer(content.WithStrategy(content.StaticOnly), content.WithAllowPrivateHosts(true))
 	if err != nil {
 		t.Fatalf("NewAcquirer returned error: %v", err)
 	}
@@ -122,7 +122,10 @@ func TestUnifiedScanner_scanContentAndOWASP(t *testing.T) {
 		enableOWASP:      true,
 	}
 
-	findings := s.scanContentAndOWASP(Target{URL: ts.URL})
+	findings, err := s.scanContentAndOWASP(Target{URL: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(findings) == 0 {
 		t.Fatal("expected findings from content/owasp scan")
 	}
@@ -149,7 +152,7 @@ func TestCompleteScanner_Scan_StaticComponents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDiscoverer returned error: %v", err)
 	}
-	acq, err := content.NewAcquirer(content.WithStrategy(content.StaticOnly))
+	acq, err := content.NewAcquirer(content.WithStrategy(content.StaticOnly), content.WithAllowPrivateHosts(true))
 	if err != nil {
 		t.Fatalf("NewAcquirer returned error: %v", err)
 	}
@@ -217,5 +220,16 @@ func TestMergeHelpers_RecomputeCountsAndDeduplicate(t *testing.T) {
 	}
 	if len(apiResult.GraphQL) != 1 {
 		t.Fatalf("expected graphql slice to stay in sync, got %+v", apiResult.GraphQL)
+	}
+}
+
+func TestUnifiedScannerReportsAcquisitionFailure(t *testing.T) {
+	acq, err := content.NewAcquirer(content.WithStrategy(content.StaticOnly))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &UnifiedScanner{enableContent: true, contentAcquirer: acq}
+	if _, err := s.ScanTarget(Target{URL: "http://127.0.0.1:1"}); err == nil {
+		t.Fatal("blocked acquisition was reported as a successful empty scan")
 	}
 }

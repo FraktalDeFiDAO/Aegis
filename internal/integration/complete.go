@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/coppertone/bug-hunter/app/aegis/internal/apiextract"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/assets"
@@ -97,7 +98,7 @@ func NewCompleteScanner() (*CompleteScanner, error) {
 		return nil, fmt.Errorf("failed to create content acquirer: %w", err)
 	}
 
-	s.platformDetector = platform.NewDetector(30)
+	s.platformDetector = platform.NewDetector(30*time.Second, platform.WithAllowPrivateHosts(false))
 	s.exploitableScan = exploitable.NewScanner()
 	s.owaspScanner = owasp25.NewScanner("")
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -153,5 +155,39 @@ func TestWaitAndExecuteActionNonBrowserBranches(t *testing.T) {
 	res = a.executeAction(ctx, Action{Type: ActionType("unknown")}, 2)
 	if res.Status != "failure" {
 		t.Fatalf("expected failure for unknown action, got %+v", res)
+	}
+}
+
+func TestInjectorConsoleHistoryConcurrentAndBounded(t *testing.T) {
+	i := &Injector{}
+	var wg sync.WaitGroup
+	for n := 0; n < 8; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 300; j++ {
+				i.recordConsoleError(strings.Repeat("x", 5000))
+				_ = i.CaptureConsoleErrors()
+			}
+		}()
+	}
+	wg.Wait()
+	got := i.CaptureConsoleErrors()
+	if len(got) != 256 || len(got[0]) != 4096 {
+		t.Fatalf("unbounded history: %d entries", len(got))
+	}
+	got[0] = "mutated"
+	if i.CaptureConsoleErrors()[0] == "mutated" {
+		t.Fatal("snapshot aliases internal state")
+	}
+	i.ClearConsoleErrors()
+	if len(i.CaptureConsoleErrors()) != 0 {
+		t.Fatal("history not cleared")
+	}
+}
+
+func TestInjectorEmptyKey(t *testing.T) {
+	if err := (&Injector{}).TriggerKeyboardEvent(nil, "keydown", ""); err == nil {
+		t.Fatal("expected validation error")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -18,6 +19,7 @@ type Injector struct {
 	browser       *rod.Browser
 	timeout       time.Duration
 	dialogHandler chan bool
+	consoleMu     sync.Mutex
 	consoleErrors []string
 }
 
@@ -57,7 +59,7 @@ func (i *Injector) setupConsoleListener() {
 			for _, arg := range e.Args {
 				val := arg.Value.Str()
 				if val != "" {
-					i.consoleErrors = append(i.consoleErrors, val)
+					i.recordConsoleError(val)
 				}
 			}
 		}
@@ -138,7 +140,7 @@ func (i *Injector) InjectPayload(selector string, payload string) (*InjectionRes
 	}
 
 	// Capture console errors
-	result.ConsoleErrors = i.consoleErrors
+	result.ConsoleErrors = i.CaptureConsoleErrors()
 
 	return result, nil
 }
@@ -293,6 +295,9 @@ func (i *Injector) TriggerMouseEvent(element *rod.Element, eventName string) err
 
 // TriggerKeyboardEvent triggers a keyboard event on an element
 func (i *Injector) TriggerKeyboardEvent(element *rod.Element, eventName string, key string) error {
+	if key == "" {
+		return fmt.Errorf("keyboard event requires a key")
+	}
 	_, err := element.Eval(fmt.Sprintf(`() => {
 		var event = new KeyboardEvent(%q, {
 			key: %q,
@@ -317,12 +322,32 @@ func (i *Injector) CheckDialogTriggered() bool {
 
 // CaptureConsoleErrors returns captured console errors
 func (i *Injector) CaptureConsoleErrors() []string {
-	return i.consoleErrors
+	i.consoleMu.Lock()
+	defer i.consoleMu.Unlock()
+	return append([]string(nil), i.consoleErrors...)
+}
+
+// recordConsoleError retains bounded diagnostic history.
+func (i *Injector) recordConsoleError(message string) {
+	i.consoleMu.Lock()
+	defer i.consoleMu.Unlock()
+	const maxEntries = 256
+	const maxMessageBytes = 4096
+	if len(message) > maxMessageBytes {
+		message = message[:maxMessageBytes]
+	}
+	if len(i.consoleErrors) >= maxEntries {
+		copy(i.consoleErrors, i.consoleErrors[1:])
+		i.consoleErrors = i.consoleErrors[:maxEntries-1]
+	}
+	i.consoleErrors = append(i.consoleErrors, message)
 }
 
 // ClearConsoleErrors clears the captured console errors
 func (i *Injector) ClearConsoleErrors() {
-	i.consoleErrors = []string{}
+	i.consoleMu.Lock()
+	defer i.consoleMu.Unlock()
+	i.consoleErrors = nil
 }
 
 // ExecuteScript executes arbitrary JavaScript and returns the result
