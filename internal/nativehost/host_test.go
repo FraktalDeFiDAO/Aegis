@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -195,5 +197,33 @@ func TestWriteMessageRejectsOversizedFrame(t *testing.T) {
 	}
 	if b.Len() != 0 {
 		t.Fatal("partial frame written")
+	}
+}
+
+func TestRuntimeStateRejectsSymlinkAndOversize(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", base)
+	dir := filepath.Join(base, "aegis", "connector")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(base, "other.json")
+	if err := os.WriteFile(target, []byte(`{"addr":"127.0.0.1:9876","token":"not-a-real-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, "runtime.json")
+	if err := os.Symlink(target, statePath); err == nil {
+		if _, err := readRuntimeState(); err == nil {
+			t.Fatal("accepted linked authentication state")
+		}
+		if err := os.Remove(statePath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(statePath, make([]byte, maxMessage+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRuntimeState(); err == nil {
+		t.Fatal("accepted oversized authentication state")
 	}
 }

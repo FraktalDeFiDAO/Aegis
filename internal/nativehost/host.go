@@ -184,13 +184,28 @@ func readRuntimeState() (bridge.RuntimeState, error) {
 	if path == "" {
 		return state, fmt.Errorf("existing bridge has no readable authentication state")
 	}
-	info, err := os.Stat(path)
+	// Open through a confined directory and reject links before reading.
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return state, err
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Lstat("runtime.json")
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
 		return state, fmt.Errorf("existing bridge authentication state is missing or not private; restart the bridge")
 	}
-	data, err := os.ReadFile(path)
+	file, err := root.Open("runtime.json")
 	if err != nil {
-		return state, fmt.Errorf("read bridge authentication state: %w", err)
+		return state, err
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) || opened.Size() > maxMessage {
+		return state, fmt.Errorf("invalid bridge authentication state file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxMessage+1))
+	if err != nil || len(data) > maxMessage {
+		return state, fmt.Errorf("read bridge authentication state failed")
 	}
 	if err := json.Unmarshal(data, &state); err != nil || state.Token == "" {
 		return state, fmt.Errorf("existing bridge authentication state is invalid; restart the bridge")

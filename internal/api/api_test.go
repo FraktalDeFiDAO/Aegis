@@ -47,6 +47,7 @@ func TestCrawlEndpointMethod(t *testing.T) {
 }
 
 func TestCrawlEndpointValidRequest(t *testing.T) {
+	t.Setenv("AEGIS_API_DUMP_ROOT", t.TempDir())
 	s := NewServer()
 	done := make(chan struct{})
 	s.crawlRunner = func(crawler.Config, string) error {
@@ -344,5 +345,56 @@ func TestPrepareCrawlDumpDirRespectsRootOverride(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, subdir) {
 		t.Errorf("expected dump dir under %s, got %s", subdir, got)
+	}
+}
+
+func TestDumpRetentionPreservesUnrelatedAndActiveEntries(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AEGIS_API_DUMP_ROOT", root)
+	t.Setenv("AEGIS_API_DUMP_MAX_DIRS", "1")
+	if err := os.WriteFile(filepath.Join(root, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "unrelated"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	active, err := reserveCrawlDumpDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseCrawlDumpDir(active)
+	if _, err := prepareCrawlDumpDir(); err == nil {
+		t.Fatal("active dump was not protected")
+	}
+	for _, name := range []string{"keep.txt", "unrelated", filepath.Base(active)} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCrawlRejectsUnsafeOptionsAndOversizedRequests(t *testing.T) {
+	s := NewServer()
+	for _, body := range []string{
+		`{"Target":"http://127.0.0.1","AllowPrivateHosts":true}`,
+		`{"Target":"https://example.com","ConnectorMode":true}`,
+		`{"Target":"https://example.com","MaxPages":101}`,
+		`{"Target":"https://example.com","Unknown":true}`,
+		`{"Target":"https://example.com"} {}`,
+		`{"Target":"` + strings.Repeat("x", 65*1024) + `"}`,
+	} {
+		rr := httptest.NewRecorder()
+		s.handleCrawl(rr, httptest.NewRequest(http.MethodPost, "/crawl", strings.NewReader(body)))
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("unsafe request returned %d", rr.Code)
+		}
+	}
+}
+
+func TestAPIRejectsNonLoopbackBind(t *testing.T) {
+	s := NewServer()
+	s.token = "test"
+	if err := s.Start("0.0.0.0:0"); err == nil {
+		t.Fatal("accepted non-loopback bind")
 	}
 }

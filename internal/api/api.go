@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -26,6 +27,7 @@ type Server struct {
 	token                string
 	allowUnauthenticated bool
 	crawlRunner          func(crawler.Config, string) error
+	crawlSlots           chan struct{}
 
 	// Rate limiting
 	rateMu       sync.Mutex
@@ -52,6 +54,7 @@ type clientBucket struct {
 func NewServer() *Server {
 	return &Server{
 		logger:               logger.New(),
+		crawlSlots:           make(chan struct{}, 2),
 		token:                firstNonEmpty(os.Getenv("AEGIS_API_TOKEN"), os.Getenv("API_TOKEN")),
 		allowUnauthenticated: parseBoolEnv("AEGIS_API_ALLOW_UNAUTH"),
 		rateBuckets:          make(map[string]*clientBucket),
@@ -75,6 +78,11 @@ func (s *Server) Start(addr string) error {
 		return fmt.Errorf("AEGIS_API_TOKEN is required unless AEGIS_API_ALLOW_UNAUTH=true")
 	}
 
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || (host != "localhost" && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback())) {
+		return fmt.Errorf("API must bind to loopback; use an authenticated local reverse proxy if needed")
+	}
+
 	mux := http.NewServeMux()
 	mux.Handle("/crawl", s.rateLimitMiddleware(s.authMiddleware(http.HandlerFunc(s.handleCrawl))))
 	mux.HandleFunc("/health", s.handleHealth)
@@ -92,8 +100,11 @@ func (s *Server) Start(addr string) error {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(`{"status":"ok"}`))
+	if _, err := w.Write([]byte(`{"status":"ok"}`)); err != nil {
+		s.logger.Warn("health response write failed", "error", err)
+	}
 }
 
 func (s *Server) handleCrawl(w http.ResponseWriter, r *http.Request) {
@@ -102,11 +113,31 @@ func (s *Server) handleCrawl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
 	var cfg crawler.Config
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+	if err := decoder.Decode(&cfg); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		http.Error(w, "Unexpected trailing request data", http.StatusBadRequest)
+		return
+	}
+	// HTTP callers cannot opt into local network or privileged browser access.
+	if cfg.AllowPrivateHosts || cfg.ConnectorMode || cfg.BridgeURL != "" || len(cfg.SessionKey) != 0 || cfg.IncludeExternal {
+		http.Error(w, "Unsupported remote crawl configuration", http.StatusBadRequest)
+		return
+	}
+	if cfg.WorkerCount > 8 || cfg.MaxDepth > 5 || cfg.MaxPages > 100 || cfg.PageTimeoutSeconds > 60 || cfg.RenderMaxBytes > 8*1024*1024 {
+		http.Error(w, "Crawl limits exceeded", http.StatusBadRequest)
+		return
+	}
+	if cfg.MaxPages == 0 {
+		cfg.MaxPages = 100
+	}
+	cfg.ScreenshotPath, cfg.DownloadPath, cfg.CaptureDir = "", "", ""
 	normalized, err := cfg.Normalize()
 	if err != nil {
 		s.logger.Warn("Rejected invalid crawl config", "error", err)
@@ -115,13 +146,25 @@ func (s *Server) handleCrawl(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg = normalized
 
-	// In a real app, we'd run this in the background and return a job ID
+	select {
+	case s.crawlSlots <- struct{}{}:
+	default:
+		http.Error(w, "Crawl capacity reached", http.StatusTooManyRequests)
+		return
+	}
+	dumpPath, err := reserveCrawlDumpDir()
+	if err != nil {
+		<-s.crawlSlots
+		s.logger.Error("Failed to prepare crawl dump directory", "error", err)
+		http.Error(w, "Unable to allocate crawl storage", http.StatusServiceUnavailable)
+		return
+	}
 	go func() {
-		dumpPath, err := prepareCrawlDumpDir()
-		if err != nil {
-			s.logger.Error("Failed to prepare crawl dump directory", "error", err)
-			return
-		}
+		defer func() {
+			releaseCrawlDumpDir(dumpPath)
+			<-s.crawlSlots
+		}()
+		cfg.CaptureDir = filepath.Join(dumpPath, "captures")
 		if cfg.EnableScreenshot {
 			cfg.ScreenshotPath = filepath.Join(dumpPath, "screenshots")
 		}
@@ -140,8 +183,11 @@ func (s *Server) handleCrawl(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	w.Write([]byte(`{"message":"Crawl started"}`))
+	if _, err := w.Write([]byte(`{"message":"Crawl started"}`)); err != nil {
+		s.logger.Warn("crawl response write failed", "error", err)
+	}
 }
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
@@ -165,7 +211,7 @@ func (s *Server) authorized(r *http.Request) bool {
 	if token == "" {
 		token = r.Header.Get("X-API-Key")
 	}
-	return subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) == 1
+	return s.token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) == 1
 }
 
 func firstNonEmpty(values ...string) string {
@@ -308,38 +354,89 @@ const (
 )
 
 var crawlDumpMu sync.Mutex
+var activeCrawlDumps = make(map[string]bool)
 
 // parseIntEnv (defined earlier) provides safe integer env parsing.
 
 func prepareCrawlDumpDir() (string, error) {
 	crawlDumpMu.Lock()
 	defer crawlDumpMu.Unlock()
+	return prepareCrawlDumpDirLocked()
+}
+
+func reserveCrawlDumpDir() (string, error) {
+	crawlDumpMu.Lock()
+	defer crawlDumpMu.Unlock()
+	path, err := prepareCrawlDumpDirLocked()
+	if err == nil {
+		activeCrawlDumps[path] = true
+	}
+	return path, err
+}
+
+func releaseCrawlDumpDir(path string) {
+	crawlDumpMu.Lock()
+	defer crawlDumpMu.Unlock()
+	delete(activeCrawlDumps, path)
+}
+
+const dumpNameFormat = "20060102_150405.000000000"
+
+func prepareCrawlDumpDirLocked() (string, error) {
 	maxDirs := parseIntEnv("AEGIS_API_DUMP_MAX_DIRS", defaultMaxDumpDirs)
 	root := os.Getenv("AEGIS_API_DUMP_ROOT")
 	if root == "" {
 		root = apiDumpRoot
 	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return "", fmt.Errorf("create dump root %s: %w", root, err)
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
 	}
-
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", fmt.Errorf("create dump root: %w", err)
+	}
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("dump root must be a real directory")
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = dir.Close() }()
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return "", fmt.Errorf("read dump root: %w", err)
+		return "", err
 	}
-	// Subtract the new directory we're about to create.
-	if len(entries) >= maxDirs {
-		// Sort by name (lexical = chronological for our format).
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-		toDelete := len(entries) - maxDirs + 1
-		for i := 0; i < toDelete; i++ {
-			_ = os.RemoveAll(filepath.Join(root, entries[i].Name()))
+	var owned []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := time.Parse(dumpNameFormat, entry.Name()); err == nil {
+			owned = append(owned, entry.Name())
 		}
 	}
-
-	dumpPath := filepath.Join(root, time.Now().UTC().Format("20060102_150405.000000000"))
-	if err := os.MkdirAll(dumpPath, 0o755); err != nil {
-		return "", fmt.Errorf("create dump dir: %w", err)
+	sort.Strings(owned)
+	count := len(owned)
+	for _, name := range owned {
+		if count < maxDirs {
+			break
+		}
+		if activeCrawlDumps[filepath.Join(root, name)] {
+			continue
+		}
+		if err := dir.RemoveAll(name); err != nil {
+			return "", fmt.Errorf("prune old crawl dump: %w", err)
+		}
+		count--
 	}
-	return dumpPath, nil
+	if count >= maxDirs {
+		return "", fmt.Errorf("all retained crawl dumps are active")
+	}
+	name := time.Now().UTC().Format(dumpNameFormat)
+	if err := dir.Mkdir(name, 0o700); err != nil {
+		return "", fmt.Errorf("create dump directory: %w", err)
+	}
+	return filepath.Join(root, name), nil
 }
