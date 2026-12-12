@@ -921,7 +921,9 @@ func (a *Automator) screenshot(ctx context.Context, action Action) (string, erro
 	}
 
 	// Ensure directory exists
-	os.MkdirAll(filepath.Dir(path), 0755)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return "", err
+	}
 
 	var data []byte
 	var err error

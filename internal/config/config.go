@@ -10,7 +10,7 @@ import (
 type Config struct {
 	Target    string     `yaml:"target"`
 	Instances []Instance `yaml:"instances"`
-	scenarios []Scenario `yaml:"scenarios"` // Lowercase for now, maybe public later if needed
+	Scenarios []Scenario `yaml:"scenarios"`
 	Tasks     []Task     `yaml:"tasks"`     // Tasks to execute
 }
 

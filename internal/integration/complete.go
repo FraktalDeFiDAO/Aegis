@@ -16,7 +16,6 @@ import (
 	"github.com/coppertone/bug-hunter/app/aegis/internal/owasp25"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/platform"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/xss"
-	"github.com/go-rod/rod"
 )
 
 // CompleteScanResult contains all scan results
@@ -65,8 +64,6 @@ type CompleteScanner struct {
 	platformDetector *platform.Detector
 	exploitableScan  *exploitable.Scanner
 	owaspScanner     *owasp25.Scanner
-
-	browser *rod.Browser
 }
 
 // NewCompleteScanner creates a new complete scanner

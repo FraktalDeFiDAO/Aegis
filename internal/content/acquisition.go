@@ -115,31 +115,6 @@ func NewAcquirer(opts ...AcquirerOption) (*Acquirer, error) {
 	return a, nil
 }
 
-// initBrowser initializes the headless browser
-func (a *Acquirer) initBrowser() error {
-	l := launcher.New().
-		Headless(true).
-		Set("no-sandbox", "true").
-		Set("disable-gpu", "true")
-
-	u, err := l.Launch()
-	if err != nil {
-		return fmt.Errorf("failed to launch browser: %w", err)
-	}
-
-	browser := rod.New().ControlURL(u)
-	if err := browser.Connect(); err != nil {
-		l.Kill()
-		l.Cleanup()
-		return fmt.Errorf("failed to connect to browser: %w", err)
-	}
-	a.launcher = l
-	a.browser = browser
-	a.useBrowser = true
-
-	return nil
-}
-
 // Acquire fetches content from URL using appropriate method
 func (a *Acquirer) Acquire(url string) (*Content, error) {
 	if a.allowPrivateHosts {

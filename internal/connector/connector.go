@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/coppertone/bug-hunter/app/aegis/internal/connector/bridge"
-	"github.com/coppertone/bug-hunter/app/aegis/internal/session"
 	"github.com/go-rod/rod"
 	"github.com/gorilla/websocket"
 )
@@ -56,9 +55,6 @@ type Connector struct {
 	helloDone chan struct{}
 	helloOnce sync.Once
 	helloErr  error
-
-	// Session import/export
-	sessionMgr *session.SessionManager
 }
 
 // Config holds configuration for the connector.

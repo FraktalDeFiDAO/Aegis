@@ -192,7 +192,7 @@ func (e *EOLChecker) CheckEOL(framework, version string) *EOLInfo {
 			} else {
 				info.IsEOL = false
 				if !v.EOLDate.IsZero() {
-					daysUntil := int(v.EOLDate.Sub(time.Now()).Hours() / 24)
+					daysUntil := int(time.Until(v.EOLDate).Hours() / 24)
 					info.DaysUntilEOL = daysUntil
 				}
 			}

@@ -168,3 +168,12 @@ green CI run as verification of this follow-up.
   must be independently validated by Go's module verification in CI. Update
   wrapper/container/CI tool versions accordingly; no vulnerability closure
   is claimed until the new scan succeeds.
+
+- `fd7c7e7` extends TLS minimums, validates dial-time targets, bounds more
+  response bodies and native messages, checks report-directory creation,
+  and rejects malformed connector results. Recon no longer invents
+  subdomains; verified enumeration is still not implemented.
+- Follow-up injector work scopes and joins event listeners, serializes
+  operations, and dismisses rather than accepts dialogs. Live browser
+  listener lifecycle acceptance is still required. Remaining historical
+  lint/security/coverage and platform gates are not waived.
