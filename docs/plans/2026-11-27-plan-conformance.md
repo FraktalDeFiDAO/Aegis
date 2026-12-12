@@ -177,3 +177,32 @@ green CI run as verification of this follow-up.
   operations, and dismisses rather than accepts dialogs. Live browser
   listener lifecycle acceptance is still required. Remaining historical
   lint/security/coverage and platform gates are not waived.
+
+### API, automation, and artifact safety follow-up
+
+- `9e7c37d`: loopback-only API listener, strict bounded request decoding,
+  two concurrent crawl slots, rejection of caller-supplied privileged browser
+  configuration and active-dump retention leases. Native host runtime state
+  reads use confined, bounded, regular-file checks. Configured build, race,
+  unit, extension, Python and Chromium integration checks passed in
+  run 49009506644. Browser egress containment is not established by these tests.
+- `66edfd8`: cancellation now exits the automation action loop, delay is
+  cancellable, invalid script durations are rejected before browser launch,
+  cleanup failures are propagated, and API concurrency is regression-tested.
+  Build job passed in run 49009693573. Quality job still failed: 199 lint
+  diagnostics and 18 HIGH-rated source diagnostics; govulncheck passed.
+  The linter and security scanner versions differ from the original audit,
+  so counts are not directly comparable to the November baseline.
+- `316bc34`: bounded, confined artifact IO, exclusive temporary files and
+  atomic commits of complete downloads. Regression tests cover oversized
+  output and symlink escapes. Run 49009957235 passed module verification,
+  build, unit/race tests, vet, formatting, extension/Python tests and package
+  checks at the time of recording; final quality and browser integration
+  results require review.
+- The complete integration scanner now preserves and reports stage failures,
+  rejects negative deep-crawl limits, stops admitting new work on cancellation
+  and joins cleanup errors. Verification of this follow-up is pending.
+- The dependency upgrade's govulncheck step passed in run 49008755522 and
+  subsequent checked runs. This does not establish source-level security or
+  complete branch coverage. Remaining functional, live platform, store and
+  branch-reconciliation gates continue to block release.

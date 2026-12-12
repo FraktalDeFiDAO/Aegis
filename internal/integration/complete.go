@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -78,21 +79,21 @@ func NewCompleteScanner() (*CompleteScanner, error) {
 		return nil, fmt.Errorf("failed to create XSS scanner: %w", err)
 	}
 
-	s.assetDiscoverer, err = assets.NewDiscoverer()
+	s.assetDiscoverer, err = assets.NewDiscoverer(assets.WithAllowPrivateHosts(false))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create asset discoverer: %w", err)
+		return nil, errors.Join(fmt.Errorf("failed to create asset discoverer: %w", err), s.Close())
 	}
 
-	s.apiExtractor = apiextract.NewExtractor()
+	s.apiExtractor = apiextract.NewExtractor(apiextract.WithAllowPrivateHosts(false))
 
 	s.deepCrawler, err = crawler.NewDeepCrawler()
 	if err != nil {
-		return nil, fmt.Errorf("failed to create deep crawler: %w", err)
+		return nil, errors.Join(fmt.Errorf("failed to create deep crawler: %w", err), s.Close())
 	}
 
 	s.contentAcquirer, err = content.NewAcquirer()
 	if err != nil {
-		return nil, fmt.Errorf("failed to create content acquirer: %w", err)
+		return nil, errors.Join(fmt.Errorf("failed to create content acquirer: %w", err), s.Close())
 	}
 
 	s.platformDetector = platform.NewDetector(30*time.Second, platform.WithAllowPrivateHosts(false))
@@ -110,6 +111,12 @@ func (s *CompleteScanner) Scan(target Target) (*CompleteScanResult, error) {
 
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	var failures []error
+	recordFailure := func(stage string, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		failures = append(failures, fmt.Errorf("%s: %w", stage, err))
+	}
 
 	// 1. Platform Detection
 	wg.Add(1)
@@ -120,6 +127,8 @@ func (s *CompleteScanner) Scan(target Target) (*CompleteScanResult, error) {
 			mu.Lock()
 			result.Platform = detection
 			mu.Unlock()
+		} else {
+			recordFailure("platform detection", err)
 		}
 	}()
 
@@ -142,6 +151,8 @@ func (s *CompleteScanner) Scan(target Target) (*CompleteScanResult, error) {
 			mu.Lock()
 			result.Assets = assets
 			mu.Unlock()
+		} else {
+			recordFailure("asset discovery", err)
 		}
 	}()
 
@@ -156,6 +167,8 @@ func (s *CompleteScanner) Scan(target Target) (*CompleteScanResult, error) {
 			mu.Lock()
 			result.APIs = apis
 			mu.Unlock()
+		} else {
+			recordFailure("API extraction", err)
 		}
 	}()
 
@@ -177,6 +190,7 @@ func (s *CompleteScanner) Scan(target Target) (*CompleteScanResult, error) {
 		defer wg.Done()
 		acquired, err := s.contentAcquirer.Acquire(target.URL)
 		if err != nil {
+			recordFailure("content acquisition", err)
 			return
 		}
 		findings := s.owaspScanner.ScanString(acquired.HTML, target.URL)
@@ -190,11 +204,17 @@ func (s *CompleteScanner) Scan(target Target) (*CompleteScanResult, error) {
 	// Calculate summary
 	result.Summary = s.calculateSummary(result)
 
-	return result, nil
+	return result, errors.Join(failures...)
 }
 
 // ScanWithDeepCrawl performs deep crawling before scanning
 func (s *CompleteScanner) ScanWithDeepCrawl(ctx context.Context, target Target, maxPages int) (*CompleteScanResult, error) {
+	if maxPages < 0 {
+		return nil, fmt.Errorf("maxPages must not be negative")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	result := &CompleteScanResult{
 		Target: target.URL,
 	}
@@ -214,11 +234,17 @@ func (s *CompleteScanner) ScanWithDeepCrawl(ctx context.Context, target Target, 
 	// 2. Scan each discovered page
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	var failures []error
 	semaphore := make(chan struct{}, 5) // Limit concurrent scans
 
+pageLoop:
 	for _, page := range pages {
+		select {
+		case <-ctx.Done():
+			break pageLoop
+		case semaphore <- struct{}{}:
+		}
 		wg.Add(1)
-		semaphore <- struct{}{}
 
 		go func(p crawler.Page) {
 			defer wg.Done()
@@ -239,6 +265,10 @@ func (s *CompleteScanner) ScanWithDeepCrawl(ctx context.Context, target Target, 
 					mergeAssets(result.Assets, pageAssets)
 				}
 				mu.Unlock()
+			} else {
+				mu.Lock()
+				failures = append(failures, fmt.Errorf("asset discovery: %w", err))
+				mu.Unlock()
 			}
 
 			// API extraction
@@ -250,6 +280,10 @@ func (s *CompleteScanner) ScanWithDeepCrawl(ctx context.Context, target Target, 
 					mergeAPIs(result.APIs, apis)
 				}
 				mu.Unlock()
+			} else {
+				mu.Lock()
+				failures = append(failures, fmt.Errorf("API extraction: %w", err))
+				mu.Unlock()
 			}
 
 		}(page)
@@ -260,7 +294,7 @@ func (s *CompleteScanner) ScanWithDeepCrawl(ctx context.Context, target Target, 
 	// Calculate summary
 	result.Summary = s.calculateSummary(result)
 
-	return result, nil
+	return result, errors.Join(append(failures, ctx.Err())...)
 }
 
 // scanExploitable scans for exploitable software
@@ -462,17 +496,18 @@ func apiKey(endpoint apiextract.APIEndpoint) string {
 
 // Close cleans up all resources
 func (s *CompleteScanner) Close() error {
+	var errs []error
 	if s.xssScanner != nil {
-		s.xssScanner.Close()
+		errs = append(errs, s.xssScanner.Close())
 	}
 	if s.assetDiscoverer != nil {
-		s.assetDiscoverer.Close()
+		errs = append(errs, s.assetDiscoverer.Close())
 	}
 	if s.deepCrawler != nil {
-		s.deepCrawler.Close()
+		errs = append(errs, s.deepCrawler.Close())
 	}
 	if s.contentAcquirer != nil {
-		s.contentAcquirer.Close()
+		errs = append(errs, s.contentAcquirer.Close())
 	}
-	return nil
+	return errors.Join(errs...)
 }

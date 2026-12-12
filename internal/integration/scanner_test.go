@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -231,5 +232,17 @@ func TestUnifiedScannerReportsAcquisitionFailure(t *testing.T) {
 	s := &UnifiedScanner{enableContent: true, contentAcquirer: acq}
 	if _, err := s.ScanTarget(Target{URL: "http://127.0.0.1:1"}); err == nil {
 		t.Fatal("blocked acquisition was reported as a successful empty scan")
+	}
+}
+
+func TestCompleteScannerRejectsNegativePageLimit(t *testing.T) {
+	s := &CompleteScanner{}
+	if _, err := s.ScanWithDeepCrawl(context.Background(), Target{}, -1); err == nil {
+		t.Fatal("negative page limit accepted")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.ScanWithDeepCrawl(ctx, Target{}, 1); err != context.Canceled {
+		t.Fatalf("expected cancellation, got %v", err)
 	}
 }
