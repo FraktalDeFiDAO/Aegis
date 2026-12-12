@@ -187,3 +187,16 @@ func TestValidateTargetAndSanitizeSegment(t *testing.T) {
 		t.Fatalf("unexpected sanitized segment: %q", got)
 	}
 }
+
+func TestBuildResourcePathRejectsDirectorySymlink(t *testing.T) {
+	base, outside := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(base, "example.com")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	if _, err := BuildResourcePath(base, "https://example.com/nested/file.js"); err == nil {
+		t.Fatal("resource path escaped artifact root")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "nested")); !os.IsNotExist(err) {
+		t.Fatal("resource directory created outside artifact root")
+	}
+}

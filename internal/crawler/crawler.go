@@ -635,7 +635,7 @@ func (c *Crawler) writeHTML(dumpPath string, pageURL string, html string) (strin
 	if !strings.HasSuffix(strings.ToLower(targetPath), ".html") {
 		targetPath += ".html"
 	}
-	if err := os.WriteFile(targetPath, []byte(html), 0644); err != nil {
+	if err := validator.WriteArtifact(filepath.Join(dumpPath, "pages"), targetPath, strings.NewReader(html), c.renderMaxBytes()); err != nil {
 		return "", err
 	}
 	return targetPath, nil
@@ -853,16 +853,20 @@ func (c *Crawler) downloadAsset(assetURL string, fromPage string, dumpPath strin
 		return err
 	}
 
-	if _, err := os.Stat(path); err == nil {
+	base := c.assetRoot(dumpPath)
+	if _, err := validator.StatArtifact(base, path); err == nil {
 		c.downloads.Store(assetURL, assetStatus{path: path, ok: true})
 		if c.store != nil {
 			_ = c.store.UpdateAssetLocalPath(assetURL, path)
 		}
 		c.discoverAssetImports(assetURL, path, fromPage, dumpPath)
 		return nil
+	} else if !os.IsNotExist(err) {
+		c.downloads.Delete(assetURL)
+		return err
 	}
 
-	if err := c.fetchToFile(assetURL, path); err != nil {
+	if err := c.fetchToFile(assetURL, path, base); err != nil {
 		c.downloads.Delete(assetURL)
 		return err
 	}
@@ -877,14 +881,19 @@ func (c *Crawler) downloadAsset(assetURL string, fromPage string, dumpPath strin
 }
 
 func (c *Crawler) assetPath(dumpPath string, assetURL string) (string, error) {
-	baseDir := c.config.DownloadPath
-	if baseDir == "" {
-		baseDir = filepath.Join(dumpPath, "downloads")
-	}
-	return scrape.BuildResourcePath(baseDir, assetURL)
+	return scrape.BuildResourcePath(c.assetRoot(dumpPath), assetURL)
 }
 
-func (c *Crawler) fetchToFile(rawURL string, dest string) error {
+func (c *Crawler) assetRoot(dumpPath string) string {
+	if c.config.DownloadPath != "" {
+		return c.config.DownloadPath
+	}
+	return filepath.Join(dumpPath, "downloads")
+}
+
+const maxAssetBytes = 20 * 1024 * 1024
+
+func (c *Crawler) fetchToFile(rawURL string, dest string, base string) error {
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
@@ -903,19 +912,10 @@ func (c *Crawler) fetchToFile(rawURL string, dest string) error {
 		return fmt.Errorf("fetch %s: status %d", rawURL, resp.StatusCode)
 	}
 
-	tmp := dest + ".tmp"
-	f, err := os.Create(tmp)
-	if err != nil {
-		return err
+	if resp.ContentLength > maxAssetBytes {
+		return fmt.Errorf("asset exceeds size limit")
 	}
-	if _, err := f.ReadFrom(resp.Body); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dest)
+	return validator.WriteArtifact(base, dest, resp.Body, maxAssetBytes)
 }
 
 func (c *Crawler) discoverAssetImports(assetURL string, localPath string, fromPage string, dumpPath string) {
@@ -924,7 +924,7 @@ func (c *Crawler) discoverAssetImports(assetURL string, localPath string, fromPa
 		return
 	}
 
-	content, err := os.ReadFile(localPath)
+	content, err := validator.ReadArtifact(c.assetRoot(dumpPath), localPath, maxAssetBytes)
 	if err != nil {
 		return
 	}

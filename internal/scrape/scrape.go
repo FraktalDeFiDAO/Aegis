@@ -2,6 +2,7 @@
 package scrape
 
 import (
+	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -986,6 +987,7 @@ func (s *Scraper) downloadResource(rawURL string, fromPage string, outputDir str
 		s.cfg.Headers,
 		time.Duration(s.cfg.RequestDelayMillis)*time.Millisecond,
 		s.cfg.MaxDownloadBytes,
+		outputDir,
 	); err != nil {
 		s.addError(rawURL, err)
 		return discovered
@@ -999,7 +1001,7 @@ func (s *Scraper) downloadResource(rawURL string, fromPage string, outputDir str
 	})
 
 	if strings.HasSuffix(strings.ToLower(path), ".css") {
-		if content, err := os.ReadFile(path); err == nil {
+		if content, err := validator.ReadArtifact(outputDir, path, s.cfg.MaxDownloadBytes); err == nil {
 			for _, ref := range parseCSSImports(string(content)) {
 				resolved, err := resolveURL(rawURL, ref)
 				if err == nil {
@@ -1013,7 +1015,7 @@ func (s *Scraper) downloadResource(rawURL string, fromPage string, outputDir str
 	}
 
 	if strings.HasSuffix(strings.ToLower(path), ".js") {
-		if content, err := os.ReadFile(path); err == nil {
+		if content, err := validator.ReadArtifact(outputDir, path, s.cfg.MaxDownloadBytes); err == nil {
 			for _, ref := range parseJSImport(string(content)) {
 				resolved, err := resolveURL(rawURL, ref)
 				if err == nil {
@@ -1353,10 +1355,7 @@ func writeHTML(outputDir string, pageURL string, html string) (string, error) {
 	if !strings.HasSuffix(strings.ToLower(targetPath), ".html") {
 		targetPath += ".html"
 	}
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-		return "", err
-	}
-	return targetPath, os.WriteFile(targetPath, []byte(html), 0o644)
+	return targetPath, validator.WriteArtifact(filepath.Join(outputDir, "pages"), targetPath, strings.NewReader(html), max(1, int64(len(html))))
 }
 
 func writeScreenshot(outputDir string, pageURL string, img []byte) (string, error) {
@@ -1368,10 +1367,7 @@ func writeScreenshot(outputDir string, pageURL string, img []byte) (string, erro
 	if !strings.HasSuffix(strings.ToLower(targetPath), ".png") {
 		targetPath += ".png"
 	}
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-		return "", err
-	}
-	return targetPath, os.WriteFile(targetPath, img, 0o644)
+	return targetPath, validator.WriteArtifact(outputDir, targetPath, bytes.NewReader(img), max(1, int64(len(img))))
 }
 
 func buildResourcePath(baseDir string, rawURL string) (string, error) {
@@ -1388,10 +1384,15 @@ func buildResourcePath(baseDir string, rawURL string) (string, error) {
 	if cleanPath == "/" {
 		cleanPath = "/index"
 	}
-	relPath := filepath.FromSlash(cleanPath)
-
-	dir := filepath.Join(baseDir, host, filepath.Dir(relPath))
-	filename := sanitizeSegment(filepath.Base(relPath))
+	parts := strings.Split(strings.TrimPrefix(cleanPath, "/"), "/")
+	for i := range parts {
+		parts[i] = sanitizeSegment(parts[i])
+	}
+	dir := filepath.Join(append([]string{host}, parts[:len(parts)-1]...)...)
+	filename := parts[len(parts)-1]
+	if !filepath.IsLocal(dir) || !filepath.IsLocal(filename) || filename == "." {
+		return "", fmt.Errorf("invalid resource path")
+	}
 
 	if parsed.RawQuery != "" {
 		h := fnv.New64a()
@@ -1399,16 +1400,34 @@ func buildResourcePath(baseDir string, rawURL string) (string, error) {
 		filename = filename + "__q_" + fmt.Sprintf("%016x", h.Sum64())
 	}
 
-	finalDir, err := ensureDir(dir)
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return "", err
+	}
+	root, err := validator.OpenArtifactRoot(baseDir)
 	if err != nil {
 		return "", err
 	}
-
-	fullPath := filepath.Join(finalDir, filename)
-	if fi, err := os.Stat(fullPath); err == nil && fi.IsDir() {
-		fullPath = fullPath + "__file"
+	defer func() { _ = root.Close() }()
+	if fi, err := root.Lstat(dir); err == nil && !fi.IsDir() {
+		if !fi.Mode().IsRegular() {
+			return "", fmt.Errorf("unsafe resource directory")
+		}
+		dir += "__dir"
 	}
-	return fullPath, nil
+	if err := root.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	rel := filepath.Join(dir, filename)
+	if fi, err := root.Lstat(rel); err == nil {
+		if fi.IsDir() {
+			rel += "__file"
+		} else if !fi.Mode().IsRegular() {
+			return "", fmt.Errorf("unsafe resource file")
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	return filepath.Join(baseDir, rel), nil
 }
 
 func ensureDir(path string) (string, error) {
@@ -1437,7 +1456,10 @@ func ensureDir(path string) (string, error) {
 	return "", fmt.Errorf("unable to create directory: %s", path)
 }
 
-func fetchToFile(client *http.Client, rawURL string, dest string, userAgent string, headers map[string]string, delay time.Duration, maxBytes int64) error {
+func fetchToFile(client *http.Client, rawURL string, dest string, userAgent string, headers map[string]string, delay time.Duration, maxBytes int64, outputRoot ...string) error {
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxDownloadBytes
+	}
 	if delay > 0 {
 		time.Sleep(delay)
 	}
@@ -1463,30 +1485,11 @@ func fetchToFile(client *http.Client, rawURL string, dest string, userAgent stri
 		return fmt.Errorf("fetch %s: content length %d exceeds limit %d", rawURL, resp.ContentLength, maxBytes)
 	}
 
-	tmp := dest + ".tmp"
-	f, err := os.Create(tmp)
-	if err != nil {
-		return err
+	base := filepath.Dir(dest)
+	if len(outputRoot) > 0 {
+		base = outputRoot[0]
 	}
-	if maxBytes > 0 {
-		limit := &io.LimitedReader{R: resp.Body, N: maxBytes + 1}
-		written, err := io.Copy(f, limit)
-		if err != nil {
-			f.Close()
-			return err
-		}
-		if written > maxBytes {
-			f.Close()
-			return fmt.Errorf("fetch %s: download exceeded limit %d", rawURL, maxBytes)
-		}
-	} else if _, err := io.Copy(f, resp.Body); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dest)
+	return validator.WriteArtifact(base, dest, resp.Body, maxBytes)
 }
 
 func resolveURL(base, ref string) (string, error) {
@@ -1599,8 +1602,11 @@ func sanitizeSegment(value string) string {
 	value = strings.ReplaceAll(value, "\\", "_")
 	value = strings.ReplaceAll(value, "/", "_")
 	value = strings.TrimSpace(value)
-	if value == "" {
+	if value == "" || value == "." {
 		return "item"
+	}
+	if !filepath.IsLocal(value) {
+		return "item_" + fmt.Sprintf("%x", []byte(value))
 	}
 	return value
 }
