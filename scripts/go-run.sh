@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TAG="${GO_TAG:-1.25}"
+TAG="${GO_TAG:-1.26.12}"
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 REPO_ROOT="$(cd "$REPO_ROOT" && pwd)"

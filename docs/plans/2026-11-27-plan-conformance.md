@@ -150,3 +150,21 @@ release-candidate packaging depends on the reusable CI workflow. The 80%
 internal branch-coverage requirement and platform/store acceptance still need
 independent evidence. No prior failures are waived. Do not treat the historical
 green CI run as verification of this follow-up.
+
+### Integration, scheduler, and dependency follow-up
+
+- `86d6b3f` corrects local-fixture opt-ins, propagates unified acquisition
+  failures, fixes the integration timeout, bounds synchronized browser console
+  history, and rejects empty keyboard input. Full injector listener lifecycle
+  and complete scan error reporting remain open.
+- `c6bd554` serializes scheduler dispatch and schedule mutations, persists an
+  occurrence lease before execution, rejects duplicate/early alarms, disables
+  uncertain interrupted runs, checks storage errors and adds mock regressions.
+  Live worker-restart acceptance, one-shot/cron support and UI remain open.
+- The new govulncheck gate (run 49008238727) reported 45 reachable vulnerabilities
+  in the old Go 1.24.13 standard library and x/net v0.24.0. Upgrade to Go
+  1.26.12 and x/net v0.64.0, matching the scanner's highest fixed versions.
+  Module checksum entries come from the published k3sm module lockfile and
+  must be independently validated by Go's module verification in CI. Update
+  wrapper/container/CI tool versions accordingly; no vulnerability closure
+  is claimed until the new scan succeeds.

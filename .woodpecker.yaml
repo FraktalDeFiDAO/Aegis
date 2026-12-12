@@ -3,31 +3,30 @@ name: aegis-pipeline
 
 steps:
   prepare:
-    image: golang:latest
+    image: golang:1.26.12
     commands:
-      - go install golang.org/x/tools/cmd/goimports@latest
-      - go mod tidy
-      - go mod vendor
-      - goimports -w .
+      - go mod download
+      - go mod verify
+      - git diff --exit-code -- go.mod go.sum
     when:
       event: [push, pull_request]
 
   lint:
-    image: golangci/golangci-lint:latest
+    image: golangci/golangci-lint:v2.16.0
     commands:
       - golangci-lint run ./...
     when:
       event: [push, pull_request]
 
   security-scan:
-    image: securego/gosec:latest
+    image: securego/gosec:2.30.0
     commands:
       - gosec ./...
     when:
       event: [push, pull_request]
 
   test:
-    image: golang:latest
+    image: golang:1.26.12
     commands:
       - go test -v -race -coverprofile=coverage.out ./...
       - go tool cover -func=coverage.out

@@ -1,17 +1,12 @@
 # Multi-stage build so the runtime image stays minimal.
-FROM docker.io/library/golang:1.25 AS builder
+FROM docker.io/library/golang:1.26.12 AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./
-# Install goimports
-RUN go install golang.org/x/tools/cmd/goimports@latest
+RUN go mod download && go mod verify
 
 COPY . .
-# Optimize imports and manage dependencies
-RUN go mod tidy && go mod vendor
-RUN goimports -w .
-
-RUN CGO_ENABLED=0 go build -mod=vendor -o .agents/bin/aegis ./cmd/aegis/
+RUN CGO_ENABLED=1 go build -mod=readonly -o .agents/bin/aegis ./cmd/aegis/
 
 FROM registry.fedoraproject.org/fedora:41
 RUN dnf -y install \

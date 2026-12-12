@@ -9,7 +9,7 @@ podman run --rm --userns keep-id \
   -v "$(pwd):/workspace" -w /workspace \
   -e GOCACHE=/workspace/.cache/go-build \
   -e GOMODCACHE=/workspace/.cache/gomod \
-  docker.io/library/golang:1.25-bookworm bash -c '
+  docker.io/library/golang:1.26.12-bookworm bash -c '
     gofmt -l cmd internal
     go vet ./...
     go build ./...
@@ -87,7 +87,7 @@ limit decompressed HTTP response bodies to 8 MiB and reject incomplete reads.
 Rendered acquisition is temporarily unavailable until browser network isolation
 is validated; AutoDetect returns static content only.
 
-CI runs uncapped golangci-lint v1.64.8, HIGH-severity gosec v2.22.0, govulncheck
+CI runs uncapped golangci-lint v2.16.0, HIGH-severity gosec v2.30.0, govulncheck
 v1.1.4, gofmt, and fresh race/statement-coverage checks. Release candidate
 packaging depends on successful reusable CI. The statement coverage artifact is
 not proof of the 80% branch-coverage requirement; manual release acceptance
