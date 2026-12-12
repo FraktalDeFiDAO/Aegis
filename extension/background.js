@@ -73,7 +73,7 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(() => {
   ensureKeepaliveAlarm();
   loadConfigAndConnect();
-  reconcileSchedulesOnStartup();
+  reconcileSchedulesOnStartup().catch(reportScheduleError);
 });
 
 ensureKeepaliveAlarm();
@@ -93,10 +93,10 @@ if (chrome.alarms && chrome.alarms.onAlarm) {
       if (connectionEnabled && (!ws || ws.readyState !== WebSocket.OPEN)) connectToBridge();
       else sendToBridge({ type: 'ping', id: 'ka-' + Date.now(), timestamp: Date.now() });
       flushEventQueue();
-      tickSchedules();
+      tickSchedules().catch(reportScheduleError);
     }
     if (alarm && alarm.name && alarm.name.startsWith('aegis_sched_')) {
-      runScheduleByAlarm(alarm.name);
+      runScheduleByAlarm(alarm.name).catch(reportScheduleError);
     }
   });
 }
@@ -1338,72 +1338,120 @@ async function cmdWorkflowRun(params, tabId) {
   return { ok: true, trace, screenshots };
 }
 
+// One worker-wide scheduler slot. Persist the occurrence before dispatch so a
+// service-worker restart cannot automatically repeat an uncertain browser action.
+let scheduleBusy = false;
+function reportScheduleError(error) {
+  emitTaskEvent('schedule_error', { reason: String(error?.message || error) });
+}
+async function withScheduleLock(fn, skipBusy = false) {
+  if (scheduleBusy) {
+    if (skipBusy) return;
+    throw new Error('scheduler busy; retry after the active run');
+  }
+  scheduleBusy = true;
+  try { return await fn(); } finally { scheduleBusy = false; }
+}
+function scheduleInterval(s) {
+  return Math.min(525600, Math.max(1, Number.isFinite(Number(s.intervalMinutes)) ? Number(s.intervalMinutes) : 60)) * 60000;
+}
 async function cmdScheduleCreate(params) {
-  const schedules = await getStore(SCHEDULES_KEY, []);
-  const sch = {
-    id: 'sch-' + Date.now(),
-    name: params && params.name,
-    workflowId: params && params.workflowId,
-    command: params && params.command,
-    params: redactObject(params && params.params || {}),
-    intervalMinutes: Math.max(1, parseInt(params && params.intervalMinutes) || 60),
-    enabled: params && params.enabled !== false,
-    nextRunAt: Date.now() + Math.max(1, parseInt(params && params.intervalMinutes) || 60) * 60000,
-    createdAt: Date.now(),
-  };
-  schedules.push(sch);
-  await setStore(SCHEDULES_KEY, schedules);
-  try { if (chrome.alarms) chrome.alarms.create('aegis_sched_' + sch.id, { delayInMinutes: sch.intervalMinutes, periodInMinutes: sch.intervalMinutes }); } catch (_) {}
-  return { schedule: sch };
+  return withScheduleLock(async () => {
+    if (!params || (!!params.workflowId === !!params.command)) throw new Error('exactly one command or workflow is required');
+    const interval = params.intervalMinutes === undefined ? 60 : Number(params.intervalMinutes);
+    if (!Number.isInteger(interval) || interval < 1 || interval > 525600) throw new Error('invalid schedule interval');
+    const schedules = await getStore(SCHEDULES_KEY, []);
+    if (schedules.length >= 200) throw new Error('schedule limit reached');
+    const sch = {
+      id: 'sch-' + crypto.randomUUID(),
+      name: params.name,
+      workflowId: params.workflowId,
+      command: params.command,
+      params: redactObject(params.params || {}),
+      intervalMinutes: interval,
+      enabled: params.enabled !== false,
+      nextRunAt: Date.now() + interval * 60000,
+      createdAt: Date.now(),
+    };
+    schedules.push(sch);
+    await setStore(SCHEDULES_KEY, schedules);
+    if (sch.enabled && chrome.alarms) await chrome.alarms.create('aegis_sched_' + sch.id, { delayInMinutes: interval, periodInMinutes: interval });
+    return { schedule: sch };
+  });
 }
 async function cmdScheduleList() { return { schedules: await getStore(SCHEDULES_KEY, []) }; }
 async function cmdScheduleDelete(params) {
-  const id = params && (params.id || params.scheduleId);
-  let schedules = await getStore(SCHEDULES_KEY, []);
-  schedules = schedules.filter(s => s.id !== id);
-  await setStore(SCHEDULES_KEY, schedules);
-  try { if (chrome.alarms) chrome.alarms.clear('aegis_sched_' + id); } catch (_) {}
-  return { deleted: id };
+  return withScheduleLock(async () => {
+    const id = params && (params.id || params.scheduleId);
+    if (!id) throw new Error('schedule id required');
+    const schedules = await getStore(SCHEDULES_KEY, []);
+    await setStore(SCHEDULES_KEY, schedules.filter(s => s.id !== id));
+    if (chrome.alarms) await chrome.alarms.clear('aegis_sched_' + id);
+    return { deleted: id };
+  });
 }
 
 async function tickSchedules() {
   const schedules = await getStore(SCHEDULES_KEY, []);
-  const now = Date.now();
-  let changed = false;
   for (const s of schedules) {
-    if (!s.enabled) continue;
-    if (s.nextRunAt && s.nextRunAt <= now) {
-      // mark due; alarm handler or next tick runs
-      s.nextRunAt = now + (Math.max(1, s.intervalMinutes||60) * 60000);
-      changed = true;
+    if (s.enabled && (s.runLease || s.nextRunAt <= Date.now())) {
+      await runScheduleByAlarm('aegis_sched_' + s.id);
     }
   }
-  if (changed) await setStore(SCHEDULES_KEY, schedules);
 }
-
+async function interruptUncertainSchedule(s, schedules) {
+  const lease = s.runLease;
+  s.enabled = false;
+  delete s.runLease;
+  await setStore(SCHEDULES_KEY, schedules);
+  await appendRun({ id: lease.id, type: 'schedule', scheduleId: s.id, status: 'interrupted', reason: 'previous execution uncertain; disabled pending review', ts: Date.now() });
+  if (chrome.alarms) await chrome.alarms.clear('aegis_sched_' + s.id);
+  emitTaskEvent('schedule_interrupted', { scheduleId: s.id });
+}
 async function reconcileSchedulesOnStartup() {
-  const schedules = await getStore(SCHEDULES_KEY, []);
-  const now = Date.now();
-  let changed = false;
-  for (const s of schedules) {
-    if (!s.enabled) continue;
-    if (s.nextRunAt && s.nextRunAt < now - 60000) {
-      await appendRun({ id: 'run-'+Date.now(), type: 'schedule', scheduleId: s.id, status: 'interrupted', reason: 'missed while unavailable', ts: now });
-      s.nextRunAt = now + (Math.max(1, s.intervalMinutes||60) * 60000);
-      changed = true;
-      emitTaskEvent('schedule_missed', { scheduleId: s.id });
-      try { if (chrome.notifications) chrome.notifications.create('', { type:'basic', iconUrl:'icons/icon48.png', title:'Aegis schedule missed', message: s.name || s.id }); } catch (_) {}
+  return withScheduleLock(async () => {
+    const schedules = await getStore(SCHEDULES_KEY, []);
+    const now = Date.now();
+    for (const s of schedules) {
+      if (s.runLease) {
+        await interruptUncertainSchedule(s, schedules);
+        continue;
+      }
+      if (!s.enabled) continue;
+      if (!Number.isFinite(s.nextRunAt) || s.nextRunAt <= now) {
+        await appendRun({ id: 'run-' + crypto.randomUUID(), type: 'schedule', scheduleId: s.id, status: 'interrupted', reason: 'missed while unavailable', ts: now });
+        s.nextRunAt = now + scheduleInterval(s);
+        await setStore(SCHEDULES_KEY, schedules);
+        emitTaskEvent('schedule_missed', { scheduleId: s.id });
+      }
+      if (chrome.alarms) await chrome.alarms.create('aegis_sched_' + s.id, { when: s.nextRunAt, periodInMinutes: scheduleInterval(s) / 60000 });
     }
-    try { if (chrome.alarms) chrome.alarms.create('aegis_sched_' + s.id, { delayInMinutes: Math.max(1, s.intervalMinutes||60), periodInMinutes: Math.max(1, s.intervalMinutes||60) }); } catch (_) {}
-  }
-  if (changed) await setStore(SCHEDULES_KEY, schedules);
+  }, true);
 }
 
 async function runScheduleByAlarm(alarmName) {
-  const id = alarmName.replace('aegis_sched_', '');
-  const schedules = await getStore(SCHEDULES_KEY, []);
-  const s = schedules.find(x => x.id === id);
-  if (!s || !s.enabled) return;
+  return withScheduleLock(async () => {
+    const id = alarmName.replace('aegis_sched_', '');
+    const schedules = await getStore(SCHEDULES_KEY, []);
+    const s = schedules.find(x => x.id === id);
+    if (!s || !s.enabled) return;
+    if (s.runLease) {
+      await interruptUncertainSchedule(s, schedules);
+      return;
+    }
+    if (!Number.isFinite(s.nextRunAt) || s.nextRunAt > Date.now()) return;
+    if (!!s.workflowId === !!s.command) throw new Error('invalid stored schedule');
+    s.runLease = { id: 'run-' + crypto.randomUUID(), dueAt: s.nextRunAt, startedAt: Date.now() };
+    s.nextRunAt = Date.now() + scheduleInterval(s);
+    await setStore(SCHEDULES_KEY, schedules);
+    // Leave the lease persisted if history or completion persistence fails.
+    // Uncertain runs are disabled rather than automatically retried.
+    await executeScheduledOccurrence(s, id);
+    delete s.runLease;
+    await setStore(SCHEDULES_KEY, schedules);
+  }, true);
+}
+async function executeScheduledOccurrence(s, id) {
   emitTaskEvent('schedule_run_start', { scheduleId: id });
   try {
     let result;
@@ -1414,12 +1462,12 @@ async function runScheduleByAlarm(alarmName) {
       if (!decision.allowed) throw Object.assign(new Error(decision.reason || 'schedule denied by local policy'), { code: decision.errorCode || 'permission_denied' });
       result = await executeCommand(s.command, s.params || {}, target);
     }
-    await appendRun({ id: 'run-'+Date.now(), type: 'schedule', scheduleId: id, status: 'completed', ts: Date.now(), trace: result?.trace, screenshots: result?.screenshots });
+    await appendRun({ id: s.runLease.id, type: 'schedule', scheduleId: id, status: 'completed', ts: Date.now(), trace: result?.trace, screenshots: result?.screenshots });
     emitTaskEvent('schedule_run_complete', { scheduleId: id });
     try { if (chrome.notifications) chrome.notifications.create('', { type:'basic', iconUrl:'icons/icon48.png', title:'Aegis schedule complete', message: s.name || id }); } catch (_) {}
     return result;
   } catch (e) {
-    await appendRun({ id: 'run-'+Date.now(), type: 'schedule', scheduleId: id, status: 'failed', reason: (e&&e.message)||String(e), ts: Date.now() });
+    await appendRun({ id: s.runLease.id, type: 'schedule', scheduleId: id, status: 'failed', reason: (e&&e.message)||String(e), ts: Date.now() });
     emitTaskEvent('schedule_run_failed', { scheduleId: id, reason: (e&&e.message)||String(e) });
     try { if (chrome.notifications) chrome.notifications.create('', { type:'basic', iconUrl:'icons/icon48.png', title:'Aegis schedule failed', message: s.name || id }); } catch (_) {}
   }
@@ -1430,6 +1478,9 @@ async function cmdPolicyGet() { return { policy: await getPolicy() }; }
 
 // ─── Storage helpers ─────────────────────────────────────────────────────────
 async function clearStoredTaskData() {
+  return withScheduleLock(clearStoredTaskDataUnlocked);
+}
+async function clearStoredTaskDataUnlocked() {
   const schedules = await getStore(SCHEDULES_KEY, []);
   for (const schedule of schedules) {
     try { if (chrome.alarms) await chrome.alarms.clear('aegis_sched_' + schedule.id); } catch (_) {}
@@ -1443,8 +1494,8 @@ async function clearStoredTaskData() {
   localApproval.cancelAll('local_data_cleared');
 }
 
-async function getStore(key, def) { return new Promise((resolve)=>chrome.storage.local.get(key,(r)=>resolve(r[key]!==undefined?r[key]:def))); }
-async function setStore(key, val) { return new Promise((resolve)=>chrome.storage.local.set({[key]:val},resolve)); }
+async function getStore(key, def) { return new Promise((resolve,reject)=>chrome.storage.local.get(key,(r)=>chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve(r[key]!==undefined?r[key]:def))); }
+async function setStore(key, val) { return new Promise((resolve,reject)=>chrome.storage.local.set({[key]:val},()=>chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve())); }
 async function appendRun(run) { const runs = await getStore(RUNS_KEY, []); runs.push(redactObject(run)); await setStore(RUNS_KEY, runs.slice(-200)); }
 async function appendAudit(entry) { const audit = await getStore(AUDIT_KEY, []); audit.push(redactObject({ ts: Date.now(), ...(entry||{}) })); await setStore(AUDIT_KEY, audit.slice(-500)); }
 
