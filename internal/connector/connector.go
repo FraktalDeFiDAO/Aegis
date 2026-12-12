@@ -5,11 +5,12 @@ package connector
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand"
+	"math/big"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -395,8 +396,11 @@ func jitter(d time.Duration) time.Duration {
 		return 0
 	}
 	// +/-20%
-	j := 0.8 + rand.Float64()*0.4
-	return time.Duration(float64(d) * j)
+	n, err := rand.Int(rand.Reader, big.NewInt(401))
+	if err != nil {
+		return d
+	}
+	return time.Duration(float64(d) * (0.8 + float64(n.Int64())/1000))
 }
 
 // sendCommand sends a command to the bridge and waits for the result.

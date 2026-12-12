@@ -398,3 +398,43 @@ func TestAPIRejectsNonLoopbackBind(t *testing.T) {
 		t.Fatal("accepted non-loopback bind")
 	}
 }
+
+func TestCrawlAdmissionLimitsConcurrentJobs(t *testing.T) {
+	t.Setenv("AEGIS_API_DUMP_ROOT", t.TempDir())
+	s := NewServer()
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	s.crawlRunner = func(crawler.Config, string) error {
+		started <- struct{}{}
+		<-release
+		return nil
+	}
+	t.Cleanup(func() {
+		close(release)
+		deadline := time.Now().Add(2 * time.Second)
+		for len(s.crawlSlots) != 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if len(s.crawlSlots) != 0 {
+			t.Error("crawl jobs did not release admission slots")
+		}
+	})
+	for n := 0; n < 3; n++ {
+		rr := httptest.NewRecorder()
+		s.handleCrawl(rr, httptest.NewRequest(http.MethodPost, "/crawl", strings.NewReader(`{"Target":"https://1.1.1.1"}`)))
+		want := http.StatusAccepted
+		if n == 2 {
+			want = http.StatusTooManyRequests
+		}
+		if rr.Code != want {
+			t.Fatalf("request %d: got %d, want %d", n, rr.Code, want)
+		}
+	}
+	for n := 0; n < 2; n++ {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("accepted job did not start")
+		}
+	}
+}

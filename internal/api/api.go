@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -404,7 +405,11 @@ func prepareCrawlDumpDirLocked() (string, error) {
 		return "", err
 	}
 	defer func() { _ = dir.Close() }()
-	entries, err := os.ReadDir(root)
+	opened, err := dir.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		return "", fmt.Errorf("dump root changed while opening")
+	}
+	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
 		return "", err
 	}

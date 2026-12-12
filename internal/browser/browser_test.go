@@ -191,3 +191,26 @@ func TestInjectorEmptyKey(t *testing.T) {
 		t.Fatal("expected validation error")
 	}
 }
+
+func TestAutomatorCancelledRunDoesNotLaunchBrowser(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	a := NewAutomator()
+	result, err := a.Run(ctx, &Script{Name: "cancelled"})
+	if err != context.Canceled || result == nil || result.Status != "cancelled" || a.browser != nil {
+		t.Fatalf("unexpected cancelled result: %+v, %v", result, err)
+	}
+}
+
+func TestAutomatorRejectsInvalidDurationsBeforeLaunch(t *testing.T) {
+	for _, settings := range []ScriptSettings{{Timeout: "bad"}, {Timeout: "0s"}, {SlowMotion: "-1s"}} {
+		a := NewAutomator()
+		result, err := a.Run(context.Background(), &Script{Settings: settings})
+		if err == nil || result == nil || result.Status != "failure" || a.browser != nil {
+			t.Fatalf("invalid script accepted: %+v, %v", result, err)
+		}
+	}
+	if _, err := NewAutomator().Run(context.Background(), nil); err == nil {
+		t.Fatal("nil script accepted")
+	}
+}
