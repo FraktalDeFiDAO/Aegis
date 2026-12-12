@@ -3,6 +3,7 @@
 package recon
 
 import (
+	"fmt"
 	"net"
 	"strconv"
 	"time"
@@ -21,11 +22,10 @@ func NewWeb2Manager() *Web2Manager {
 }
 
 // DiscoverSubdomains performs subdomain enumeration for a given root domain.
-// Currently returns a placeholder set of common subdomains.
+// Enumeration is unavailable until a verified, authorized resolver is implemented.
 func (m *Web2Manager) DiscoverSubdomains(domain string) ([]string, error) {
 	m.log.Info("Discovering subdomains", "domain", domain)
-	// In a real implementation, this would use tools like subfinder or crt.sh
-	return []string{"www." + domain, "api." + domain, "dev." + domain}, nil
+	return nil, fmt.Errorf("subdomain discovery is not implemented")
 }
 
 // PortScan checks for open ports. If ports are provided, it scans those;

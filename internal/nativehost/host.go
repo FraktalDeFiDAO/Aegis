@@ -56,6 +56,9 @@ func writeMessage(w io.Writer, value any) error {
 	if err != nil {
 		return err
 	}
+	if len(b) == 0 || len(b) > maxMessage {
+		return fmt.Errorf("invalid native message size: %d", len(b))
+	}
 	if err := binary.Write(w, binary.NativeEndian, uint32(len(b))); err != nil {
 		return err
 	}

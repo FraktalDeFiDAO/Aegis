@@ -377,9 +377,7 @@ func renderHTMLWithRod(ctx context.Context, targetURL string, opts Options) (str
 func fetchHTML(ctx context.Context, u string, maxBytes int64, insecure bool, ua string, client *http.Client) ([]byte, string, int, string, error) {
 	if client == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
-		if insecure {
-			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-		}
+		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure}
 		client = &http.Client{
 			Timeout:   30 * time.Second,
 			Transport: tr,

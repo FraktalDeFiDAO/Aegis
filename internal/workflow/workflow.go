@@ -653,7 +653,9 @@ func (r *Runner) executeReport(ctx context.Context, config StepConfig) (interfac
 		// Ensure directory exists
 		dir := filepath.Dir(outputTo)
 		if dir != "" && dir != "." {
-			os.MkdirAll(dir, 0755)
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				return nil, fmt.Errorf("create report directory: %w", err)
+			}
 		}
 
 		if err := os.WriteFile(outputTo, data, 0644); err != nil {

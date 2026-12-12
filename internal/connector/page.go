@@ -397,13 +397,16 @@ func (p *Page) Elements(selector string) ([]*rod.Element, error) {
 		return nil, err
 	}
 	if !result.Success {
-		return nil, err
+		return nil, fmt.Errorf("query elements: %s", result.Error)
 	}
 	var data struct {
 		Count int `json:"count"`
 	}
 	if err := json.Unmarshal(result.Data, &data); err != nil {
 		return nil, err
+	}
+	if data.Count < 0 || data.Count > 10000 {
+		return nil, fmt.Errorf("invalid element count: %d", data.Count)
 	}
 	elements := make([]*rod.Element, data.Count)
 	for i := range elements {
@@ -423,7 +426,9 @@ func (p *Page) Has(selector string) bool {
 	var data struct {
 		Found bool `json:"found"`
 	}
-	json.Unmarshal(result.Data, &data)
+	if !result.Success || json.Unmarshal(result.Data, &data) != nil {
+		return false
+	}
 	return data.Found
 }
 

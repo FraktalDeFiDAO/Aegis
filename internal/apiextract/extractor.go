@@ -4,7 +4,6 @@ package apiextract
 import (
 	"crypto/tls"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -54,7 +53,7 @@ func NewExtractor(opts ...ExtractorOption) *Extractor {
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{},
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 			},
 		},
 	}
@@ -63,6 +62,7 @@ func NewExtractor(opts ...ExtractorOption) *Extractor {
 	}
 	e.httpClient.Timeout = e.timeout
 	e.httpClient.CheckRedirect = validator.RedirectPolicy(e.allowPrivateHosts)
+	e.httpClient.Transport.(*http.Transport).DialContext = validator.TargetDialContext(e.allowPrivateHosts)
 	return e
 }
 
@@ -105,7 +105,10 @@ func (e *Extractor) Extract(baseURL string, page interface{}) (*ExtractResult, e
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := validator.ReadBoundedBody(resp.Body)
+	if err != nil {
+		return result, err
+	}
 	content := string(body)
 
 	// Extract REST APIs

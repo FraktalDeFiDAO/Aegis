@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -184,5 +185,15 @@ func TestDiscoveryRejectsOtherServices(t *testing.T) {
 	defer srv.Close()
 	if existingBridge(context.Background(), listener.Addr().String()) {
 		t.Fatal("accepted unrelated HTTP service")
+	}
+}
+
+func TestWriteMessageRejectsOversizedFrame(t *testing.T) {
+	var b bytes.Buffer
+	if err := writeMessage(&b, strings.Repeat("x", maxMessage)); err == nil {
+		t.Fatal("oversized outgoing frame accepted")
+	}
+	if b.Len() != 0 {
+		t.Fatal("partial frame written")
 	}
 }

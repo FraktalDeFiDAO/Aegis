@@ -236,13 +236,13 @@ func ScrapeScope(projectDir string, scopePath string, cfg Config) error {
 	pageClient := &http.Client{
 		Timeout:       time.Duration(cfg.PageTimeoutSeconds) * time.Second,
 		Jar:           jar,
-		Transport:     &http.Transport{TLSClientConfig: &tls.Config{}},
+		Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DialContext: validator.TargetDialContext(cfg.AllowPrivateHosts)},
 		CheckRedirect: validator.RedirectPolicy(cfg.AllowPrivateHosts),
 	}
 	downloadClient := &http.Client{
 		Timeout:       time.Duration(cfg.DownloadTimeoutSeconds) * time.Second,
 		Jar:           jar,
-		Transport:     &http.Transport{TLSClientConfig: &tls.Config{}},
+		Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DialContext: validator.TargetDialContext(cfg.AllowPrivateHosts)},
 		CheckRedirect: validator.RedirectPolicy(cfg.AllowPrivateHosts),
 	}
 
