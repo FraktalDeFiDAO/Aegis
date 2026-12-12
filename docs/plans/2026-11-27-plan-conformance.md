@@ -131,3 +131,22 @@ The batch prioritizes confirmed safety defects across overlapping plans. This is
 an explicit deviation from the old per-file/strict-phase commit recipe: related
 production changes and their regression tests travel together in reviewable
 commits. Unverified tasks remain open.
+
+## Follow-up remediation — 2026-12-12
+
+Commit `a2d0e74` introduces default-deny private-host acquisition, connection-time
+address validation for the acquisition and platform HTTP transports, an 8 MiB
+decompressed response cap, rejection of interrupted reads, minimum TLS 1.2, and
+regression tests. Explicit private-host opt-in remains available for authorized
+local fixtures. The separate platform detector's existing default is unchanged.
+Unrestricted browser rendering in the acquisition component is disabled:
+`RenderAlways` fails explicitly and `AutoDetect` can only return static content.
+This is containment, not renderer completion; browser egress isolation and
+rendered-content limits remain open. Other outbound clients are not certified.
+
+The follow-up CI workflow runs formatting, pinned lint and security tools,
+dependency vulnerability checking, and records statement coverage. Manual
+release-candidate packaging depends on the reusable CI workflow. The 80%
+internal branch-coverage requirement and platform/store acceptance still need
+independent evidence. No prior failures are waived. Do not treat the historical
+green CI run as verification of this follow-up.

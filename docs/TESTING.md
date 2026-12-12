@@ -78,3 +78,17 @@ The Go coverage profile measures statements, not branches. Do not describe it as
 meeting the SPEC's branch-coverage criterion. Lint and security diagnostics need
 triage rather than being erased by blanket exclusions. Browser integration uses
 an isolated profile; it does not prove live Firefox or clean store installation.
+
+## Follow-up acquisition and quality gates
+
+The HTTP acquisition path denies private destinations by default. Local
+`httptest` fixtures must explicitly opt in. Acquisition and platform detection
+limit decompressed HTTP response bodies to 8 MiB and reject incomplete reads.
+Rendered acquisition is temporarily unavailable until browser network isolation
+is validated; AutoDetect returns static content only.
+
+CI runs uncapped golangci-lint v1.64.8, HIGH-severity gosec v2.22.0, govulncheck
+v1.1.4, gofmt, and fresh race/statement-coverage checks. Release candidate
+packaging depends on successful reusable CI. The statement coverage artifact is
+not proof of the 80% branch-coverage requirement; manual release acceptance
+remains necessary.

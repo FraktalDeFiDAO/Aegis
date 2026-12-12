@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [master, develop, 'release/**']
+  workflow_call:
   pull_request:
     branches: [master, develop, 'release/**']
 
@@ -49,3 +50,48 @@ jobs:
         with:
           name: browser-connector-candidate
           path: dist/extension/*.zip
+
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Go formatting
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Install pinned quality tools
+        if: success() || failure()
+        run: |
+          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.22.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+      - name: Lint (uncapped diagnostics)
+        if: success() || failure()
+        run: '"$(go env GOPATH)/bin/golangci-lint" run --max-issues-per-linter=0 --max-same-issues=0'
+      - name: High severity security findings
+        if: success() || failure()
+        run: '"$(go env GOPATH)/bin/gosec" -severity high ./...'
+      - name: Dependency vulnerability check
+        if: success() || failure()
+        run: '"$(go env GOPATH)/bin/govulncheck" ./...'
+      - name: Statement coverage evidence (not branch coverage)
+        if: success() || failure()
+        run: |
+          go test -count=1 -race -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out
+      - name: Upload coverage evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-statement-coverage
+          path: coverage.out
+          if-no-files-found: error
