@@ -31,7 +31,7 @@ func TestAcquire_Static(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	a, err := NewAcquirer(WithStrategy(StaticOnly))
+	a, err := NewAcquirer(WithStrategy(StaticOnly), WithAllowPrivateHosts(true))
 	if err != nil {
 		t.Fatalf("NewAcquirer returned error: %v", err)
 	}
@@ -85,5 +85,22 @@ func TestShouldRender_ErrorAndClose(t *testing.T) {
 	}
 	if err := a.Close(); err != nil {
 		t.Fatalf("Close returned error: %v", err)
+	}
+}
+
+func TestAcquireDefaultDeniesPrivate(t *testing.T) {
+	a, err := NewAcquirer(WithStrategy(StaticOnly))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.Acquire("http://127.0.0.1:1"); err == nil {
+		t.Fatal("expected private destination rejection")
+	}
+}
+
+func TestRenderAlwaysFailsClosed(t *testing.T) {
+	if _, err := NewAcquirer(WithStrategy(RenderAlways)); err == nil {
+		t.Fatal("expected rejection until browser egress is constrained")
 	}
 }

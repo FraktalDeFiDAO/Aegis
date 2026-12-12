@@ -4,7 +4,6 @@ package content
 import (
 	"crypto/tls"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -86,11 +85,11 @@ func NewAcquirer(opts ...AcquirerOption) (*Acquirer, error) {
 	a := &Acquirer{
 		strategy:          AutoDetect,
 		timeout:           30 * time.Second,
-		allowPrivateHosts: true,
+		allowPrivateHosts: false,
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{},
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 			},
 		},
 	}
@@ -99,14 +98,18 @@ func NewAcquirer(opts ...AcquirerOption) (*Acquirer, error) {
 		opt(a)
 	}
 
+	if a.timeout <= 0 {
+		return nil, fmt.Errorf("acquisition timeout must be positive")
+	}
 	a.httpClient.Timeout = a.timeout
+	a.httpClient.Transport.(*http.Transport).DialContext = validator.TargetDialContext(a.allowPrivateHosts)
 	a.httpClient.CheckRedirect = validator.RedirectPolicy(a.allowPrivateHosts)
 	a.detector = platform.NewDetector(a.timeout, platform.WithAllowPrivateHosts(a.allowPrivateHosts))
 
-	if a.strategy == RenderAlways || a.strategy == AutoDetect {
-		if err := a.initBrowser(); err != nil {
-			a.useBrowser = false
-		}
+	// Browser subrequests do not yet share the HTTP destination policy.
+	// Fail closed until renderer egress is independently constrained.
+	if a.strategy == RenderAlways {
+		return nil, fmt.Errorf("rendered acquisition unavailable pending browser egress validation")
 	}
 
 	return a, nil
@@ -124,8 +127,14 @@ func (a *Acquirer) initBrowser() error {
 		return fmt.Errorf("failed to launch browser: %w", err)
 	}
 
+	browser := rod.New().ControlURL(u)
+	if err := browser.Connect(); err != nil {
+		l.Kill()
+		l.Cleanup()
+		return fmt.Errorf("failed to connect to browser: %w", err)
+	}
 	a.launcher = l
-	a.browser = rod.New().ControlURL(u).MustConnect()
+	a.browser = browser
 	a.useBrowser = true
 
 	return nil
@@ -192,7 +201,7 @@ func (a *Acquirer) acquireStatic(url string) (*Content, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := validator.ReadBoundedBody(resp.Body)
 	if err != nil {
 		return nil, err
 	}

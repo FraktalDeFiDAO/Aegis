@@ -186,7 +186,7 @@ func NewDetector(timeout time.Duration, opts ...DetectorOption) *Detector {
 		httpClient: &http.Client{
 			Timeout: timeout,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{},
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 			},
 		},
 	}
@@ -194,6 +194,7 @@ func NewDetector(timeout time.Duration, opts ...DetectorOption) *Detector {
 		opt(d)
 	}
 	d.httpClient.CheckRedirect = validator.RedirectPolicy(d.allowPrivateHosts)
+	d.httpClient.Transport.(*http.Transport).DialContext = validator.TargetDialContext(d.allowPrivateHosts)
 	return d
 }
 
@@ -225,16 +226,9 @@ func (d *Detector) Detect(url string) (*Detection, error) {
 	defer resp.Body.Close()
 
 	// Read body
-	body := make([]byte, 0)
-	buf := make([]byte, 1024)
-	for {
-		n, err := resp.Body.Read(buf)
-		if n > 0 {
-			body = append(body, buf[:n]...)
-		}
-		if err != nil {
-			break
-		}
+	body, err := validator.ReadBoundedBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read platform response: %w", err)
 	}
 	content := string(body)
 
