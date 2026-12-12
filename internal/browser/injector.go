@@ -15,14 +15,14 @@ import (
 
 // Injector provides methods for programmatic payload injection and event triggering
 type Injector struct {
-	page          *rod.Page
-	timeout       time.Duration
-	dialogHandler chan bool
-	consoleMu     sync.Mutex
+	page           *rod.Page
+	timeout        time.Duration
+	dialogHandler  chan bool
+	consoleMu      sync.Mutex
 	listenerCancel context.CancelFunc
-	listenerDone chan struct{}
-	operationMu sync.Mutex
-	consoleErrors []string
+	listenerDone   chan struct{}
+	operationMu    sync.Mutex
+	consoleErrors  []string
 }
 
 // InjectorOption configures the injector

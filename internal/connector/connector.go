@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coppertone/bug-hunter/app/aegis/internal/connector/bridge"
+	"github.com/coppertone/bug-hunter/app/aegis/internal/session"
 	"github.com/go-rod/rod"
 	"github.com/gorilla/websocket"
 )

@@ -11,7 +11,7 @@ type Config struct {
 	Target    string     `yaml:"target"`
 	Instances []Instance `yaml:"instances"`
 	Scenarios []Scenario `yaml:"scenarios"`
-	Tasks     []Task     `yaml:"tasks"`     // Tasks to execute
+	Tasks     []Task     `yaml:"tasks"` // Tasks to execute
 }
 
 // Instance defines a browser or HTTP client instance
