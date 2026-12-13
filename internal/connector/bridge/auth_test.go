@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -248,5 +249,29 @@ func TestGeneratedTokenRotatesAcrossBridgeRestart(t *testing.T) {
 	}()
 	if firstState.Token == secondState.Token {
 		t.Fatal("bridge restart reused its authentication token")
+	}
+}
+
+func TestOversizedHelloRejected(t *testing.T) {
+	srv := NewServer(ServerConfig{Token: "test-token", RuntimePath: filepath.Join(t.TempDir(), "runtime.json")})
+	addr, err := srv.StartNonBlocking(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Stop() })
+	conn, _, err := websocket.DefaultDialer.Dial("ws://"+addr+"/ws?client=aegis", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteJSON(Hello{Type: MsgHello, Client: "aegis", Version: ProtocolVersion, Token: strings.Repeat("x", maxHelloBytes)}); err != nil {
+		return
+	}
+	_, _, err = conn.ReadMessage()
+	if err == nil {
+		t.Fatal("oversized hello was accepted")
 	}
 }

@@ -24,11 +24,19 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const (
+	maxHelloBytes       = 64 * 1024
+	maxBridgeFrameBytes = 32 * 1024 * 1024
+	maxPendingCommands  = 64
+	maxCommandTimeoutMS = 300000
+)
+
 // Server is the WebSocket bridge server that connects Aegis to the browser extension.
 type Server struct {
-	addr     string
-	port     int
-	upgrader websocket.Upgrader
+	addr       string
+	port       int
+	upgrader   websocket.Upgrader
+	helloSlots chan struct{}
 
 	extension   *websocket.Conn
 	extensionMu sync.Mutex
@@ -99,6 +107,7 @@ func NewServer(cfg ServerConfig) *Server {
 		addr:        cfg.Addr,
 		port:        cfg.Port,
 		upgrader:    defaultUpgrader,
+		helloSlots:  make(chan struct{}, 8),
 		pending:     make(map[string]*pendingCommand),
 		logger:      cfg.Logger,
 		events:      make([]Event, 0, 256),
@@ -148,10 +157,10 @@ func (s *Server) startHTTP(ctx context.Context) (string, error) {
 	}
 	s.addr = host
 
-	listener, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.addr, s.port))
+	listener, err := net.Listen("tcp", net.JoinHostPort(s.addr, strconv.Itoa(s.port)))
 	if err != nil {
 		s.logger.Warn("configured port unavailable, using random port", "port", s.port, "error", err)
-		listener, err = net.Listen("tcp", fmt.Sprintf("%s:0", s.addr))
+		listener, err = net.Listen("tcp", net.JoinHostPort(s.addr, "0"))
 		if err != nil {
 			return "", fmt.Errorf("listen: %w", err)
 		}
@@ -160,6 +169,9 @@ func (s *Server) startHTTP(ctx context.Context) (string, error) {
 	s.server = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		MaxHeaderBytes:    16 * 1024,
+		IdleTimeout:       30 * time.Second,
+		WriteTimeout:      15 * time.Second,
 	}
 
 	addr := listener.Addr().String()
@@ -267,11 +279,22 @@ func (s *Server) SendCommand(cmd *Command) (*Result, error) {
 	}
 
 	timeout := DefaultCommandTimeout
+	if cmd.Timeout > maxCommandTimeoutMS {
+		return nil, fmt.Errorf("command timeout exceeds configured maximum")
+	}
 	if cmd.Timeout > 0 {
 		timeout = time.Duration(cmd.Timeout) * time.Millisecond
 	}
 	resultCh := make(chan *Result, 4)
 	s.pendingMu.Lock()
+	if len(s.pending) >= maxPendingCommands {
+		s.pendingMu.Unlock()
+		return nil, fmt.Errorf("bridge pending command capacity reached")
+	}
+	if _, exists := s.pending[cmd.RequestID]; exists {
+		s.pendingMu.Unlock()
+		return nil, fmt.Errorf("duplicate pending command ID")
+	}
 	s.pending[cmd.RequestID] = &pendingCommand{Command: cmd, ResultCh: resultCh, CreatedAt: time.Now()}
 	s.pendingMu.Unlock()
 
@@ -385,15 +408,25 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid client role", http.StatusBadRequest)
 		return
 	}
+	select {
+	case s.helloSlots <- struct{}{}:
+	default:
+		http.Error(w, "bridge authentication capacity reached", http.StatusServiceUnavailable)
+		return
+	}
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		<-s.helloSlots
 		s.logger.Error("websocket upgrade failed", "error", err)
 		return
 	}
+	conn.SetReadLimit(maxHelloBytes)
 	hello, ok := s.authenticate(conn, clientType)
+	<-s.helloSlots
 	if !ok {
 		return
 	}
+	conn.SetReadLimit(maxBridgeFrameBytes)
 	switch clientType {
 	case "extension":
 		s.extCapsMu.Lock()
