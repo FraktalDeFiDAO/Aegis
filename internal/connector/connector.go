@@ -25,8 +25,7 @@ import (
 type EventHandler func(*bridge.Event)
 
 type pendingCall struct {
-	ch     chan *bridge.Result
-	cancel context.CancelFunc
+	ch chan *bridge.Result
 }
 
 // Connector wraps a WebSocket connection to the bridge server and provides
@@ -265,13 +264,9 @@ func (c *Connector) resolvePending(id string, r *bridge.Result) {
 	}
 	c.pendingMu.Unlock()
 	if ok {
-		select {
-		case p.ch <- r:
-		default:
-		}
-		if p.cancel != nil {
-			p.cancel()
-		}
+		// The pending entry has a single owner and a buffered result channel.
+		// Deliver the terminal result without canceling the caller's context.
+		p.ch <- r
 	}
 }
 
@@ -411,6 +406,9 @@ func (c *Connector) sendCommand(command string, params interface{}, tabID int) (
 }
 
 func (c *Connector) sendCommandCtx(ctx context.Context, command string, params interface{}, tabID int) (*bridge.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cmd := bridge.NewCommand(command, nil, tabID)
 	if deadline, ok := ctx.Deadline(); ok {
 		cmd.Timeout = max(1, time.Until(deadline).Milliseconds())
@@ -423,20 +421,18 @@ func (c *Connector) sendCommandCtx(ctx context.Context, command string, params i
 		cmd.Params = data
 	}
 	id := bridge.CorrelationID(cmd.ID, cmd.RequestID)
-	ch := make(chan *bridge.Result, 4)
-	ctx2, cancel := context.WithCancel(ctx)
+	ch := make(chan *bridge.Result, 1)
 	// register pending before write to avoid races with fast responses
 	c.pendingMu.Lock()
 	if c.pending == nil {
 		c.pending = make(map[string]*pendingCall)
 	}
-	c.pending[id] = &pendingCall{ch: ch, cancel: cancel}
+	c.pending[id] = &pendingCall{ch: ch}
 	c.pendingMu.Unlock()
 	if err := c.writeJSON(cmd); err != nil {
 		c.pendingMu.Lock()
 		delete(c.pending, id)
 		c.pendingMu.Unlock()
-		cancel()
 		return nil, fmt.Errorf("send command: %w", err)
 	}
 	select {
@@ -445,16 +441,19 @@ func (c *Connector) sendCommandCtx(ctx context.Context, command string, params i
 			return nil, errors.New("command canceled or disconnected")
 		}
 		return res, nil
-	case <-ctx2.Done():
+	case <-ctx.Done():
 		c.pendingMu.Lock()
+		_, waiting := c.pending[id]
 		delete(c.pending, id)
 		c.pendingMu.Unlock()
+		if !waiting {
+			// The dispatcher already owns the terminal result. It will
+			// deliver it even if the caller's deadline fired concurrently.
+			return <-ch, nil
+		}
 		// best-effort cancel to bridge
 		_ = c.writeJSON(&bridge.Cancel{Type: bridge.MsgCancel, TargetID: id, RequestID: id, Timestamp: time.Now().UnixMilli()})
-		if errors.Is(ctx2.Err(), context.Canceled) {
-			return nil, context.Canceled
-		}
-		return nil, fmt.Errorf("command timed out: %s", command)
+		return nil, ctx.Err()
 	}
 }
 
@@ -627,16 +626,18 @@ func (c *Connector) activePage() (*rod.Page, error) {
 // Close disconnects from the bridge.
 func (c *Connector) Close() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	if c.closed {
+		c.mu.Unlock()
 		return nil
 	}
 	c.closed = true
 	c.authenticated = false
+	ws := c.wsConn
+	c.mu.Unlock()
 
-	if c.wsConn != nil {
-		return c.wsConn.Close()
+	c.failAllPending(&bridge.ErrorInfo{Code: bridge.ErrCodeDisconnected, Message: "connector closed"})
+	if ws != nil {
+		return ws.Close()
 	}
 	return nil
 }
