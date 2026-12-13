@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -69,9 +70,9 @@ func TestBridgeOriginRejectsNonLocalAndRedirects(t *testing.T) {
 			t.Errorf("accepted forbidden bridge origin %q", raw)
 		}
 	}
-	calls := 0
+	var calls atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		calls.Add(1)
 	}))
 	defer target.Close()
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +86,7 @@ func TestBridgeOriginRejectsNonLocalAndRedirects(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusFound || calls != 0 {
+	if resp.StatusCode != http.StatusFound || calls.Load() != 0 {
 		t.Fatal("bridge HTTP client followed redirect")
 	}
 }

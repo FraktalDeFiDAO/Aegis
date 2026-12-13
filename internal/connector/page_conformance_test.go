@@ -18,7 +18,11 @@ func TestScreenshotRoutesFullPageAndRejectsInvalidEncoding(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() {
+			if err := conn.Close(); err != nil {
+				t.Errorf("fixture cleanup: %v", err)
+			}
+		}()
 		var hello bridge.Hello
 		if conn.ReadJSON(&hello) != nil {
 			return
@@ -46,7 +50,11 @@ func TestScreenshotRoutesFullPageAndRejectsInvalidEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() {
+		if err := c.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	p := newPage(c, 42)
 	for _, full := range []bool{false, true} {
 		bytes, err := p.Screenshot(full, nil)

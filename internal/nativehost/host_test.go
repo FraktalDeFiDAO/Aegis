@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -77,7 +78,11 @@ func assertBridgeCredential(t *testing.T, res Response) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if err := conn.WriteJSON(bridge.Hello{Type: bridge.MsgHello, Client: "extension", Version: bridge.ProtocolVersion, Token: res.Token}); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +102,11 @@ func TestOwnedBridgeStopsOnEOFAndReportsFallbackPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer busy.Close()
+	defer func() {
+		if err := busy.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	port := busy.Addr().(*net.TCPAddr).Port
 	res, stop := runHost(t, Request{Type: "start", Port: port})
 	if res.Type != "ready" || res.Host != "127.0.0.1" || res.Port == port || res.Reused {
@@ -123,7 +132,11 @@ func TestReusedBridgeSurvivesEOF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Stop()
+	defer func() {
+		if err := srv.Stop(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	_, p, _ := net.SplitHostPort(addr)
 	port, _ := strconv.Atoi(p)
 	res, stop := runHost(t, Request{Type: "start", Port: port})
@@ -146,7 +159,11 @@ func TestReusedBridgeDiscoversFallbackPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Stop()
+	defer func() {
+		if err := srv.Stop(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	_, actualPortText, _ := net.SplitHostPort(addr)
 	actualPort, _ := strconv.Atoi(actualPortText)
 	unused, err := net.Listen("tcp", "127.0.0.1:0")
@@ -183,8 +200,16 @@ func TestDiscoveryRejectsOtherServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{"status":"ok"}`) })}
-	go srv.Serve(listener)
-	defer srv.Close()
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("serve fixture: %v", err)
+		}
+	}()
+	defer func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if existingBridge(context.Background(), listener.Addr().String()) {
 		t.Fatal("accepted unrelated HTTP service")
 	}

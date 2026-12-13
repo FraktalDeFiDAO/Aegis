@@ -11,7 +11,11 @@ func TestScrapeStoreRecords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newScrapeStore: %v", err)
 	}
-	defer store.Close()
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 
 	pageURL := "https://example.com"
 	assetURL := "https://example.com/app.js"

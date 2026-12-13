@@ -232,3 +232,24 @@ green CI run as verification of this follow-up.
 None of these commits establishes closure of the remaining source findings,
 80% branch coverage, unfinished functionality, divergent branches, or
 manual store/platform acceptance.
+
+### Evidence integrity and bridge diagnostics
+
+- Run 49043807320 at `0c328d6` passed formatting, the full build job and
+  both Docker and Podman smoke jobs. The quality job reported 184 lint
+  diagnostics and 13 HIGH-rated source-security diagnostics; the dependency
+  scan reported no vulnerabilities.
+- `8ce45d5` removes the legacy simulated vulnerability overlays and hardcoded
+  third-party screenshot target. The screenshot command captures an unmodified
+  page only, requires an explicit authorized target, rejects root execution,
+  and reports capture/write failures. Browser egress isolation is still open.
+  API defaults now enforce the 8 MiB response limit, header deadline and header cap.
+- `ec42c46` confines bridge HTTP diagnostics to loopback origins, rejects
+  redirects, uses bounded private runtime state reads and reports unsuccessful
+  health/info requests as errors. Added fixture regressions.
+- Follow-up fixture cleanup checks report actual errors rather than suppress
+  diagnostics. All new changes require exact-head CI verification.
+
+The earlier browser and container tests are not a substitute for the remaining
+source-quality, full functionality, branch-coverage or manual acceptance gates.
+No unverified release is approved.

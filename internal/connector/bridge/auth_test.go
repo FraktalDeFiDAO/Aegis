@@ -39,7 +39,11 @@ func TestWebSocketHelloRequiresTokenForBothClientRoles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
+			defer func() {
+				if err := conn.Close(); err != nil {
+					t.Errorf("fixture cleanup: %v", err)
+				}
+			}()
 			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 			if err := conn.WriteJSON(Hello{Type: MsgHello, Client: test.client, Version: ProtocolVersion, Token: test.token}); err != nil {
 				t.Fatal(err)
@@ -71,7 +75,11 @@ func TestUnauthenticatedConnectionCannotReplaceController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer authenticated.Close()
+	defer func() {
+		if err := authenticated.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if err := authenticated.WriteJSON(Hello{Type: MsgHello, Client: "aegis", Version: ProtocolVersion, Token: "test-token"}); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +92,11 @@ func TestUnauthenticatedConnectionCannotReplaceController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer attacker.Close()
+	defer func() {
+		if err := attacker.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if err := attacker.WriteJSON(Hello{Type: MsgHello, Client: "aegis", Version: ProtocolVersion}); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +149,11 @@ func TestInfoRequiresBearerToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer resp.Body.Close()
+			defer func() {
+				if err := resp.Body.Close(); err != nil {
+					t.Errorf("fixture cleanup: %v", err)
+				}
+			}()
 			if resp.StatusCode != test.want {
 				t.Fatalf("status=%d, want %d", resp.StatusCode, test.want)
 			}
@@ -147,7 +163,11 @@ func TestInfoRequiresBearerToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("non-sensitive discovery health status=%d", resp.StatusCode)
 	}
@@ -221,7 +241,11 @@ func TestGeneratedTokenRotatesAcrossBridgeRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, _, secondState := start()
-	defer second.Stop()
+	defer func() {
+		if err := second.Stop(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if firstState.Token == secondState.Token {
 		t.Fatal("bridge restart reused its authentication token")
 	}

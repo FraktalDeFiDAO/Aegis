@@ -33,7 +33,9 @@ func TestTargetDialRejectsPrivateAddresses(t *testing.T) {
 	for _, address := range []string{"127.0.0.1:1", "[::1]:1", "169.254.169.254:80", "10.0.0.1:80"} {
 		conn, err := dial(context.Background(), "tcp", address)
 		if conn != nil {
-			conn.Close()
+			if err := conn.Close(); err != nil {
+				t.Error(err)
+			}
 		}
 		if err == nil || err.Error() != "blocked target address" {
 			t.Fatalf("%s: expected policy error, got %v", address, err)
