@@ -9,8 +9,6 @@ import (
 
 	"github.com/coppertone/bug-hunter/app/aegis/internal/platform"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/validator"
-	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/launcher"
 )
 
 // Content represents acquired web content
@@ -47,11 +45,8 @@ const (
 // Acquirer handles content acquisition
 type Acquirer struct {
 	httpClient        *http.Client
-	browser           *rod.Browser
-	launcher          *launcher.Launcher
 	strategy          AcquisitionStrategy
 	timeout           time.Duration
-	useBrowser        bool
 	detector          *platform.Detector
 	allowPrivateHosts bool
 }
@@ -108,8 +103,12 @@ func NewAcquirer(opts ...AcquirerOption) (*Acquirer, error) {
 
 	// Browser subrequests do not yet share the HTTP destination policy.
 	// Fail closed until renderer egress is independently constrained.
-	if a.strategy == RenderAlways {
+	switch a.strategy {
+	case StaticOnly, AutoDetect:
+	case RenderAlways:
 		return nil, fmt.Errorf("rendered acquisition unavailable pending browser egress validation")
+	default:
+		return nil, fmt.Errorf("invalid acquisition strategy")
 	}
 
 	return a, nil
@@ -128,35 +127,13 @@ func (a *Acquirer) Acquire(url string) (*Content, error) {
 	}
 
 	switch a.strategy {
-	case StaticOnly:
+	case StaticOnly, AutoDetect:
 		return a.acquireStatic(url)
 	case RenderAlways:
-		if !a.useBrowser {
-			return nil, fmt.Errorf("browser not available")
-		}
-		return a.acquireRendered(url)
+		return nil, fmt.Errorf("rendered acquisition unavailable pending browser egress validation")
 	default:
-		return a.acquireAutoDetect(url)
+		return nil, fmt.Errorf("invalid acquisition strategy")
 	}
-}
-
-// acquireAutoDetect automatically chooses the best acquisition method
-func (a *Acquirer) acquireAutoDetect(url string) (*Content, error) {
-	staticContent, err := a.acquireStatic(url)
-	if err != nil {
-		return nil, err
-	}
-
-	detection, err := a.detector.Detect(url)
-	if err != nil {
-		return staticContent, nil
-	}
-
-	if detection.IsSPA() && a.useBrowser {
-		return a.acquireRendered(url)
-	}
-
-	return staticContent, nil
 }
 
 // acquireStatic fetches content using HTTP
@@ -174,7 +151,7 @@ func (a *Acquirer) acquireStatic(url string) (*Content, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := validator.ReadBoundedBody(resp.Body)
 	if err != nil {
@@ -199,53 +176,13 @@ func (a *Acquirer) acquireStatic(url string) (*Content, error) {
 	}, nil
 }
 
-// acquireRendered fetches content using headless browser
-func (a *Acquirer) acquireRendered(url string) (*Content, error) {
-	if !a.useBrowser || a.browser == nil {
-		return nil, fmt.Errorf("browser not initialized")
-	}
-
-	start := time.Now()
-
-	incognito, err := a.browser.Incognito()
-	if err != nil {
-		return nil, fmt.Errorf("failed to create incognito context: %w", err)
-	}
-
-	page := incognito.MustPage()
-
-	if err := page.Navigate(url); err != nil {
-		return nil, fmt.Errorf("failed to navigate: %w", err)
-	}
-
-	if err := page.WaitLoad(); err != nil {
-		return nil, fmt.Errorf("failed to wait for load: %w", err)
-	}
-
-	time.Sleep(2 * time.Second)
-
-	html, err := page.HTML()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get HTML: %w", err)
-	}
-
-	page.Close()
-
-	return &Content{
-		URL:                url,
-		HTML:               html,
-		JavaScriptExecuted: true,
-		RenderTime:         time.Since(start),
-	}, nil
-}
-
-// Close cleans up resources
+// Close releases idle HTTP connections. It is safe to call repeatedly.
 func (a *Acquirer) Close() error {
-	if a.browser != nil {
-		a.browser.Close()
+	if a.httpClient != nil {
+		a.httpClient.CloseIdleConnections()
 	}
-	if a.launcher != nil {
-		a.launcher.Cleanup()
+	if a.detector != nil {
+		a.detector.Close()
 	}
 	return nil
 }

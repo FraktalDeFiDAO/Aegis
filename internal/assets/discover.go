@@ -118,7 +118,7 @@ func (d *Discoverer) Discover(baseURL string) (*DiscoveryResult, error) {
 	if err != nil {
 		return result, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := validator.ReadBoundedBody(resp.Body)
 	if err != nil {
@@ -228,6 +228,9 @@ func contains(slice []string, item string) bool {
 
 // Close cleans up resources
 func (d *Discoverer) Close() error {
+	if d.httpClient != nil {
+		d.httpClient.CloseIdleConnections()
+	}
 	return nil
 }
 

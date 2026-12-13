@@ -55,8 +55,7 @@ func TestAcquire_RenderAlwaysWithoutBrowser(t *testing.T) {
 	t.Parallel()
 
 	a := &Acquirer{
-		strategy:   RenderAlways,
-		useBrowser: false,
+		strategy: RenderAlways,
 	}
 	if _, err := a.Acquire("https://example.com"); err == nil {
 		t.Fatal("expected browser-not-available error")
@@ -93,7 +92,11 @@ func TestAcquireDefaultDeniesPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Close()
+	t.Cleanup(func() {
+		if err := a.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	if _, err := a.Acquire("http://127.0.0.1:1"); err == nil {
 		t.Fatal("expected private destination rejection")
 	}
@@ -102,5 +105,36 @@ func TestAcquireDefaultDeniesPrivate(t *testing.T) {
 func TestRenderAlwaysFailsClosed(t *testing.T) {
 	if _, err := NewAcquirer(WithStrategy(RenderAlways)); err == nil {
 		t.Fatal("expected rejection until browser egress is constrained")
+	}
+}
+
+func TestAutoDetectUsesOneStaticRequest(t *testing.T) {
+	requests := make(chan struct{}, 4)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- struct{}{}
+		_, _ = w.Write([]byte("<html>fixture</html>"))
+	}))
+	defer ts.Close()
+	a, err := NewAcquirer(WithAllowPrivateHosts(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := a.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	result, err := a.Acquire(ts.URL)
+	if err != nil || result == nil || result.JavaScriptExecuted {
+		t.Fatalf("unexpected static result: %+v, %v", result, err)
+	}
+	if len(requests) != 1 {
+		t.Fatalf("expected one request, got %d", len(requests))
+	}
+}
+
+func TestInvalidStrategy(t *testing.T) {
+	if _, err := NewAcquirer(WithStrategy(AcquisitionStrategy(-1))); err == nil {
+		t.Fatal("invalid strategy accepted")
 	}
 }

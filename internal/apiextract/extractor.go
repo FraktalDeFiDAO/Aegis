@@ -103,7 +103,7 @@ func (e *Extractor) Extract(baseURL string, page interface{}) (*ExtractResult, e
 	if err != nil {
 		return result, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := validator.ReadBoundedBody(resp.Body)
 	if err != nil {
@@ -188,4 +188,11 @@ func resolveURL(base, ref string) string {
 // GenerateReport generates JSON report
 func (e *Extractor) GenerateReport(result *ExtractResult) ([]byte, error) {
 	return json.MarshalIndent(result, "", "  ")
+}
+
+// Close releases idle HTTP connections.
+func (e *Extractor) Close() {
+	if e.httpClient != nil {
+		e.httpClient.CloseIdleConnections()
+	}
 }

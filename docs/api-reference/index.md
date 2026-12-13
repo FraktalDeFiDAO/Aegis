@@ -1,105 +1,88 @@
 # API Reference
 
-Aegis exposes a small REST API for starting crawls and checking health. The API is
-not a general coordinator service and does not expose Web3/Android/Desktop analyzer
-endpoints.
+Aegis exposes a small local REST API for starting crawls and checking health.
+It is not a general coordinator service.
 
-## Authentication
+## Listener and authentication
 
-All endpoints except process startup require authentication unless the server is
-started with `AEGIS_API_ALLOW_UNAUTH=true` for development.
+The server binds only to loopback (default: `127.0.0.1:8080`).
+For remote access, use an independently authenticated and TLS-protected local
+reverse proxy. Do not expose the unauthenticated development mode through a proxy.
 
-Accepted credentials:
+`GET /health` is public. `POST /crawl` requires one of:
 
 - `Authorization: Bearer <token>`
-- `X-API-Key: <AEGIS_API_TOKEN>`
+- `X-API-Key: <token>`
 
-Server refuses to start without `AEGIS_API_TOKEN` unless `AEGIS_API_ALLOW_UNAUTH=true`.
+Startup requires `AEGIS_API_TOKEN` (or the legacy `API_TOKEN`) unless
+`AEGIS_API_ALLOW_UNAUTH=true` is explicitly configured.
 
-## Rate limiting
+## Admission and rate limits
 
-Per-client token-bucket rate limit:
+- Request bodies are limited to 64 KiB; unknown fields and trailing JSON are rejected.
+- At most two crawl requests can be validating or running per server.
+- Limits: eight workers, five levels of depth, 100 pages, 60 seconds per page,
+  and 8 MiB for a caller-supplied render response limit.
+- Private-host access, external scope expansion, connector mode, bridge overrides,
+  and session-key input are rejected at the API boundary.
+- Caller-supplied artifact paths are ignored.
 
-- `AEGIS_API_RATE_PER_MIN` default `60`
-- `AEGIS_API_RATE_BURST` default `10`
-- `AEGIS_API_BUCKET_TTL_SEC` default `600`
-- `AEGIS_API_MAX_BUCKETS` default `10000`
-- `AEGIS_API_SWEEP_EVERY_SEC` default `60`
+The IP-keyed token bucket is configured through:
 
-Bucket storage is bounded by TTL and max-bucket eviction.
+| Setting | Default |
+| --- | --- |
+| AEGIS_API_RATE_PER_MIN | 60 |
+| AEGIS_API_RATE_BURST | 10 |
+| AEGIS_API_BUCKET_TTL_SEC | 600 |
+| AEGIS_API_MAX_BUCKETS | 10000 |
+| AEGIS_API_SWEEP_EVERY_SEC | 60 |
 
-## Dump quota
+## Artifact retention
 
-API crawls write to `api_dump/<timestamp>` by default.
-
-- `AEGIS_API_DUMP_ROOT` default `api_dump`
-- `AEGIS_API_DUMP_MAX_DIRS` default `16`
-
-Oldest directories are pruned when the quota is exceeded.
+Crawl artifacts are written to timestamped directories under
+`AEGIS_API_DUMP_ROOT` (default `api_dump`). The retention count is configured by
+`AEGIS_API_DUMP_MAX_DIRS` (default 16). Active jobs are protected from pruning
+within the server process; unrelated non-timestamped entries are not deleted.
+Use a dedicated, private, administrator-controlled output directory.
 
 ## GET /health
 
-Health check.
-
-### Response
-
-```http
-HTTP/1.1 200 OK
-Content-Type: application/json
-```
+Returns HTTP 200 with:
 
 ```json
-{"ok":true}
+{"status":"ok"}
 ```
 
 ## POST /crawl
 
-Start an asynchronous crawl.
-
-### Request
-
-```http
-POST /crawl HTTP/1.1
-Authorization: Bearer <token>
-Content-Type: application/json
-```
+Accepts a JSON crawler configuration. For example:
 
 ```json
-{
-  "target": "https://example.local",
-  "maxDepth": 3,
-  "userAgent": "AegisBot/1.0"
-}
+{"target":"https://example.com","maxDepth":1,"maxPages":10,"workerCount":1}
 ```
 
-The exact config maps to the crawler config accepted by the Go API. Invalid JSON
-returns `400`. Missing/invalid auth returns `401`. Rate-limit exceed returns `429`.
-
-### Response
-
-```http
-HTTP/1.1 202 Accepted
-Content-Type: application/json
-```
+A successful admission returns HTTP 202:
 
 ```json
-{
-  "status": "accepted"
-}
+{"message":"Crawl started"}
 ```
 
-The crawl runs asynchronously and writes artifacts to the configured API dump root.
+This means a job was admitted, not that it completed. There is not yet a durable
+job-status endpoint. Background job failures are recorded in server logs.
 
-## Error responses
+| Status | Meaning |
+| --- | --- |
+| 400 | Invalid or unsupported configuration |
+| 401 | Missing or invalid credentials |
+| 405 | Unsupported HTTP method |
+| 429 | Rate limit or concurrent-job capacity exceeded |
+| 503 | Unable to reserve artifact storage |
 
-Errors are sanitized. The API must not leak internal stack traces or raw filesystem
-paths in response bodies.
+Errors use plain-text HTTP error responses. The tests are in
+`internal/api/api_test.go`.
 
-```json
-{"error":"unauthorized"}
-```
+## Release limitation
 
-## Contract tests
-
-The API behavior contract is defined in `docs/SPEC.md` §7.4.4 and should be encoded
-in `internal/api/api_spec_test.go`.
+The HTTP target policy and API admission restrictions do not establish complete
+browser network isolation. Do not consider the crawler safe for untrusted
+remote workloads until the browser egress acceptance gate is satisfied.

@@ -218,6 +218,9 @@ func (s *UnifiedScanner) scanContentAndOWASP(target Target) ([]UnifiedFinding, e
 
 // Close cleans up resources
 func (s *UnifiedScanner) Close() error {
+	if s.platformDetector != nil {
+		s.platformDetector.Close()
+	}
 	if s.contentAcquirer != nil {
 		return s.contentAcquirer.Close()
 	}

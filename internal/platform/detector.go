@@ -181,6 +181,9 @@ func WithAllowPrivateHosts(allow bool) DetectorOption {
 
 // NewDetector creates a new platform detector.
 func NewDetector(timeout time.Duration, opts ...DetectorOption) *Detector {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
 	d := &Detector{
 		allowPrivateHosts: true,
 		httpClient: &http.Client{
@@ -223,7 +226,7 @@ func (d *Detector) Detect(url string) (*Detection, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch URL: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// Read body
 	body, err := validator.ReadBoundedBody(resp.Body)
@@ -591,4 +594,11 @@ func (d *Detection) IsSPA() bool {
 // IsStatic returns true if the platform is a static site
 func (d *Detection) IsStatic() bool {
 	return d.PlatformType == StaticSite
+}
+
+// Close releases idle HTTP connections.
+func (d *Detector) Close() {
+	if d.httpClient != nil {
+		d.httpClient.CloseIdleConnections()
+	}
 }

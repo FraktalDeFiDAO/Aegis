@@ -497,6 +497,12 @@ func apiKey(endpoint apiextract.APIEndpoint) string {
 // Close cleans up all resources
 func (s *CompleteScanner) Close() error {
 	var errs []error
+	if s.apiExtractor != nil {
+		s.apiExtractor.Close()
+	}
+	if s.platformDetector != nil {
+		s.platformDetector.Close()
+	}
 	if s.xssScanner != nil {
 		errs = append(errs, s.xssScanner.Close())
 	}

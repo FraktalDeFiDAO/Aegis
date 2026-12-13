@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"net/url"
 	"strings"
 	"time"
@@ -37,7 +38,7 @@ func ValidateURL(rawURL string) error {
 		return fmt.Errorf("URL userinfo is not permitted")
 	}
 	if port := u.Port(); port != "" {
-		if _, err := net.LookupPort("tcp", port); err != nil || port == "0" {
+		if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
 			return fmt.Errorf("invalid URL port")
 		}
 	}
