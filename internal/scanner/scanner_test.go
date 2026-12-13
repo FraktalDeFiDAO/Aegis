@@ -209,8 +209,12 @@ func TestScannerDeduplication(t *testing.T) {
 	file1 := filepath.Join(tempDir, "file1.js")
 	file2 := filepath.Join(tempDir, "file2.js")
 
-	os.WriteFile(file1, []byte(content), 0644)
-	os.WriteFile(file2, []byte(content), 0644)
+	if err := os.WriteFile(file1, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file2, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	s := NewScanner(tempDir)
 	findings, err := s.Scan()
@@ -256,7 +260,9 @@ func TestScannerSeverityLevels(t *testing.T) {
 	`
 
 	file := filepath.Join(tempDir, "severity_test.js")
-	os.WriteFile(file, []byte(content), 0644)
+	if err := os.WriteFile(file, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	s := NewScanner(tempDir)
 	findings, err := s.Scan()
@@ -318,7 +324,9 @@ func TestSecretPatterns(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tempDir := t.TempDir()
 			file := filepath.Join(tempDir, "test.js")
-			os.WriteFile(file, []byte(tt.content), 0644)
+			if err := os.WriteFile(file, []byte(tt.content), 0644); err != nil {
+				t.Fatal(err)
+			}
 
 			s := NewScanner(tempDir)
 			findings, err := s.Scan()
@@ -390,7 +398,9 @@ func TestScannerRemediationMessages(t *testing.T) {
 	content := `eval(userInput);`
 
 	file := filepath.Join(tempDir, "test.js")
-	os.WriteFile(file, []byte(content), 0644)
+	if err := os.WriteFile(file, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	s := NewScanner(tempDir)
 	findings, err := s.Scan()
