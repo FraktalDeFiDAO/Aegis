@@ -466,3 +466,27 @@ func TestInvalidCrawlReleasesAdmissionSlot(t *testing.T) {
 		}
 	}
 }
+
+func TestCrawlFailsClosedWithoutIsolatedRunner(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AEGIS_API_DUMP_ROOT", root)
+	s := NewServer()
+	rr := httptest.NewRecorder()
+	s.handleCrawl(rr, httptest.NewRequest(http.MethodPost, "/crawl", strings.NewReader(`{"Target":"https://1.1.1.1"}`)))
+	if rr.Code != http.StatusServiceUnavailable || len(s.crawlSlots) != 0 {
+		t.Fatalf("unsafe runner admitted: %d, slots=%d", rr.Code, len(s.crawlSlots))
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("rejected request allocated artifacts: %v, %v", entries, err)
+	}
+}
+
+func TestHealthRejectsOtherMethods(t *testing.T) {
+	s := NewServer()
+	rr := httptest.NewRecorder()
+	s.handleHealth(rr, httptest.NewRequest(http.MethodPost, "/health", nil))
+	if rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") != http.MethodGet {
+		t.Fatal("invalid health method accepted")
+	}
+}

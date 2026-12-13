@@ -103,6 +103,11 @@ func (s *Server) Start(addr string) error {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write([]byte(`{"status":"ok"}`)); err != nil {
@@ -112,6 +117,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCrawl(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -159,6 +165,15 @@ func (s *Server) handleCrawl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg = normalized
+	// The built-in browser runner does not yet have enforced egress isolation.
+	// Keep the HTTP admission surface closed until that release gate is met.
+	// A fixture runner is injected only by in-process tests.
+	runner := s.crawlRunner
+	if runner == nil {
+		<-s.crawlSlots
+		http.Error(w, "Browser crawl unavailable pending network isolation", http.StatusServiceUnavailable)
+		return
+	}
 	dumpPath, err := reserveCrawlDumpDir()
 	if err != nil {
 		<-s.crawlSlots
@@ -179,12 +194,6 @@ func (s *Server) handleCrawl(w http.ResponseWriter, r *http.Request) {
 			cfg.DownloadPath = filepath.Join(dumpPath, "downloads")
 		}
 
-		runner := s.crawlRunner
-		if runner == nil {
-			runner = func(config crawler.Config, path string) error {
-				return crawler.NewCrawler(config, "").Run(path)
-			}
-		}
 		if err := runner(cfg, dumpPath); err != nil {
 			s.logger.Error("API Crawl failed", "error", err)
 		}

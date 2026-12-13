@@ -253,3 +253,19 @@ manual store/platform acceptance.
 The earlier browser and container tests are not a substitute for the remaining
 source-quality, full functionality, branch-coverage or manual acceptance gates.
 No unverified release is approved.
+
+### Connector cancellation and API containment follow-up
+
+- Run 49044273919 passed Docker and Podman smoke tests and dependency
+  vulnerability checking. Quality reported 146 lint diagnostics and 13
+  HIGH-rated source findings. Its build failed on the connector screenshot
+  regression with a spurious context-canceled result.
+- `8b94f67` removes response-triggered context cancellation, makes terminal
+  result ownership deterministic, rejects already canceled calls and
+  releases pending calls on connector close.
+- Until the browser egress gate is satisfied, the built-in HTTP crawl runner
+  returns 503 rather than launch an unisolated browser. This deliberately
+  disables the API crawl functionality outside fixture tests; it is not
+  a completed feature. The health endpoint continues to work.
+- Add repeated race-test execution of the connector response regression to CI.
+  Exact-head verification and all remaining release gates are required.

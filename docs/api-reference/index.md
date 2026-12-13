@@ -55,7 +55,12 @@ Returns HTTP 200 with:
 
 ## POST /crawl
 
-Accepts a JSON crawler configuration. For example:
+The built-in browser crawl endpoint currently fails closed with HTTP 503 until
+browser egress isolation is implemented and verified. The following request and
+202 response describe the admission contract exercised by isolated in-process
+test fixtures, not a currently enabled production crawl service.
+
+Example request:
 
 ```json
 {"target":"https://example.com","maxDepth":1,"maxPages":10,"workerCount":1}
@@ -76,7 +81,7 @@ job-status endpoint. Background job failures are recorded in server logs.
 | 401 | Missing or invalid credentials |
 | 405 | Unsupported HTTP method |
 | 429 | Rate limit or concurrent-job capacity exceeded |
-| 503 | Unable to reserve artifact storage |
+| 503 | Browser runner unavailable or unable to reserve artifact storage |
 
 Errors use plain-text HTTP error responses. The tests are in
 `internal/api/api_test.go`.
