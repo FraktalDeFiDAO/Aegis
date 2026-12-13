@@ -42,8 +42,11 @@ The IP-keyed token bucket is configured through:
 Crawl artifacts are written to timestamped directories under
 `AEGIS_API_DUMP_ROOT` (default `api_dump`). The retention count is configured by
 `AEGIS_API_DUMP_MAX_DIRS` (default 16). Active jobs are protected from pruning
-within the server process; unrelated non-timestamped entries are not deleted.
-Use a dedicated, private, administrator-controlled output directory.
+within the server process. Only timestamped directories with the private
+Aegis ownership marker are eligible for automatic deletion. Older unmarked
+dumps and unrelated directories are preserved and require administrator review.
+Use a dedicated, private, administrator-controlled output directory that is
+not group- or world-writable.
 
 ## GET /health
 

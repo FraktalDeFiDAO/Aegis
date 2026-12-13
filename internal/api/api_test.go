@@ -306,7 +306,10 @@ func TestPrepareCrawlDumpDirPrunesOldest(t *testing.T) {
 	// Pre-create 5 old directories
 	oldNames := []string{"20260101_000000.000000000", "20260102_000000.000000000", "20260103_000000.000000000", "20260104_000000.000000000", "20260105_000000.000000000"}
 	for _, n := range oldNames {
-		if err := os.MkdirAll(filepath.Join(dir, n), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, n), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, n, dumpOwnershipMarker), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -488,5 +491,34 @@ func TestHealthRejectsOtherMethods(t *testing.T) {
 	s.handleHealth(rr, httptest.NewRequest(http.MethodPost, "/health", nil))
 	if rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") != http.MethodGet {
 		t.Fatal("invalid health method accepted")
+	}
+}
+
+func TestRetentionRequiresOwnershipMarker(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AEGIS_API_DUMP_ROOT", root)
+	t.Setenv("AEGIS_API_DUMP_MAX_DIRS", "1")
+	unowned := filepath.Join(root, "20200101_000000.000000000")
+	if err := os.Mkdir(unowned, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unowned, "preserve"), []byte("important"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := prepareCrawlDumpDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(first, dumpOwnershipMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareCrawlDumpDir(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatal("owned old dump was not pruned")
+	}
+	if _, err := os.Stat(filepath.Join(unowned, "preserve")); err != nil {
+		t.Fatal("unowned timestamped directory was removed")
 	}
 }

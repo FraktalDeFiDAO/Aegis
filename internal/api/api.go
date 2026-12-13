@@ -399,6 +399,7 @@ func releaseCrawlDumpDir(path string) {
 }
 
 const dumpNameFormat = "20060102_150405.000000000"
+const dumpOwnershipMarker = ".aegis-api-dump-v1"
 
 func prepareCrawlDumpDirLocked() (string, error) {
 	maxDirs := parseIntEnv("AEGIS_API_DUMP_MAX_DIRS", defaultMaxDumpDirs)
@@ -414,8 +415,8 @@ func prepareCrawlDumpDirLocked() (string, error) {
 		return "", fmt.Errorf("create dump root: %w", err)
 	}
 	info, err := os.Lstat(root)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("dump root must be a real directory")
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o022 != 0 {
+		return "", fmt.Errorf("dump root must be a real directory and not writable by group or others")
 	}
 	dir, err := os.OpenRoot(root)
 	if err != nil {
@@ -435,7 +436,11 @@ func prepareCrawlDumpDirLocked() (string, error) {
 		if !entry.IsDir() {
 			continue
 		}
-		if _, err := time.Parse(dumpNameFormat, entry.Name()); err == nil {
+		if _, err := time.Parse(dumpNameFormat, entry.Name()); err != nil {
+			continue
+		}
+		marker, err := dir.Lstat(filepath.Join(entry.Name(), dumpOwnershipMarker))
+		if err == nil && marker.Mode().IsRegular() && marker.Size() == 0 && marker.Mode().Perm()&0o077 == 0 {
 			owned = append(owned, entry.Name())
 		}
 	}
@@ -459,6 +464,16 @@ func prepareCrawlDumpDirLocked() (string, error) {
 	name := time.Now().UTC().Format(dumpNameFormat)
 	if err := dir.Mkdir(name, 0o700); err != nil {
 		return "", fmt.Errorf("create dump directory: %w", err)
+	}
+	f, err := dir.OpenFile(filepath.Join(name, dumpOwnershipMarker), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		_ = dir.Remove(name)
+		return "", fmt.Errorf("create ownership marker: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = dir.Remove(filepath.Join(name, dumpOwnershipMarker))
+		_ = dir.Remove(name)
+		return "", fmt.Errorf("close ownership marker: %w", err)
 	}
 	return filepath.Join(root, name), nil
 }
