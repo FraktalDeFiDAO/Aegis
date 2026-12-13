@@ -103,3 +103,16 @@ func TestSanitizeFilename(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectAmbiguousAndSpecialPurposeTargets(t *testing.T) {
+	for _, raw := range []string{
+		"http://user:pass@example.com", "http://:80", "http://example.com:0",
+		"http://example.com:65536", "http://localhost.",
+		"http://100.64.0.1", "http://198.18.0.1", "http://240.0.0.1",
+		"http://[::ffff:127.0.0.1]", "http://[64:ff9b::7f00:1]",
+	} {
+		if err := ValidateTargetURL(raw); err == nil {
+			t.Errorf("accepted forbidden target %q", raw)
+		}
+	}
+}

@@ -438,3 +438,31 @@ func TestCrawlAdmissionLimitsConcurrentJobs(t *testing.T) {
 		}
 	}
 }
+
+func TestRateLimitExistingBucketAtCapacity(t *testing.T) {
+	s := newTestServer(60, 1)
+	s.maxBuckets = 1
+	if !s.allowRequest("127.0.0.1:1000") {
+		t.Fatal("first request denied")
+	}
+	if s.allowRequest("127.0.0.1:1001") {
+		t.Fatal("existing client regained a burst at capacity")
+	}
+	if s.allowRequest("[::ffff:127.0.0.1]:1002") {
+		t.Fatal("IPv4-mapped address regained a burst")
+	}
+	if len(s.rateBuckets) != 1 {
+		t.Fatal("unexpected bucket count")
+	}
+}
+
+func TestInvalidCrawlReleasesAdmissionSlot(t *testing.T) {
+	s := NewServer()
+	for n := 0; n < 3; n++ {
+		rr := httptest.NewRecorder()
+		s.handleCrawl(rr, httptest.NewRequest(http.MethodPost, "/crawl", strings.NewReader(`{"Target":"http://127.0.0.1"}`)))
+		if rr.Code != http.StatusBadRequest || len(s.crawlSlots) != 0 {
+			t.Fatalf("validation leaked admission: %d, %d", rr.Code, len(s.crawlSlots))
+		}
+	}
+}

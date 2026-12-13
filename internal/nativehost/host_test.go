@@ -227,3 +227,18 @@ func TestRuntimeStateRejectsSymlinkAndOversize(t *testing.T) {
 		t.Fatal("accepted oversized authentication state")
 	}
 }
+
+func TestNativeFrameExactLimit(t *testing.T) {
+	var b bytes.Buffer
+	value := strings.Repeat("x", maxMessage-2)
+	if err := writeMessage(&b, value); err != nil {
+		t.Fatal(err)
+	}
+	if b.Len() != maxMessage+4 {
+		t.Fatalf("unexpected wire length %d", b.Len())
+	}
+	var decoded string
+	if err := readMessage(&b, &decoded); err != nil || decoded != value {
+		t.Fatalf("boundary frame failed: %v", err)
+	}
+}

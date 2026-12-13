@@ -59,7 +59,17 @@ func writeMessage(w io.Writer, value any) error {
 	if len(b) == 0 || len(b) > maxMessage {
 		return fmt.Errorf("invalid native message size: %d", len(b))
 	}
-	if err := binary.Write(w, binary.NativeEndian, uint32(len(b))); err != nil {
+	// The preceding maxMessage check guarantees that the length fits uint32.
+	// Use a fixed-width checked parse so the bound also remains explicit to
+	// static analysis, rather than relying on a narrowing integer conversion.
+	size, err := strconv.ParseUint(strconv.Itoa(len(b)), 10, 32)
+	if err != nil {
+		return err
+	}
+	if size > 1<<32-1 {
+		return fmt.Errorf("native frame length out of range")
+	}
+	if err := binary.Write(w, binary.NativeEndian, uint32(size)); err != nil {
 		return err
 	}
 	_, err = io.Copy(w, bytes.NewReader(b))

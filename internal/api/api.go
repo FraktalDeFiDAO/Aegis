@@ -139,20 +139,21 @@ func (s *Server) handleCrawl(w http.ResponseWriter, r *http.Request) {
 		cfg.MaxPages = 100
 	}
 	cfg.ScreenshotPath, cfg.DownloadPath, cfg.CaptureDir = "", "", ""
-	normalized, err := cfg.Normalize()
-	if err != nil {
-		s.logger.Warn("Rejected invalid crawl config", "error", err)
-		http.Error(w, "Invalid request", http.StatusBadRequest)
-		return
-	}
-	cfg = normalized
-
+	// Admit before DNS resolution to bound pending validation as well as jobs.
 	select {
 	case s.crawlSlots <- struct{}{}:
 	default:
 		http.Error(w, "Crawl capacity reached", http.StatusTooManyRequests)
 		return
 	}
+	normalized, err := cfg.Normalize()
+	if err != nil {
+		<-s.crawlSlots
+		s.logger.Warn("Rejected invalid crawl config", "error", err)
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+	cfg = normalized
 	dumpPath, err := reserveCrawlDumpDir()
 	if err != nil {
 		<-s.crawlSlots
@@ -273,12 +274,11 @@ func (s *Server) allowRequest(remoteAddr string) bool {
 		s.lastSweepAt = now
 	}
 
-	if len(s.rateBuckets) >= s.maxBuckets {
-		s.evictOldestLocked(now)
-	}
-
 	bucket, ok := s.rateBuckets[clientKey]
 	if !ok {
+		if s.maxBuckets > 0 && len(s.rateBuckets) >= s.maxBuckets {
+			s.evictOldestLocked(now)
+		}
 		s.rateBuckets[clientKey] = &clientBucket{
 			tokens:     float64(s.rateMaxBurst - 1),
 			lastRefill: now,
@@ -339,7 +339,10 @@ func clientKey(remoteAddr string) string {
 	if err != nil {
 		return "unknown"
 	}
-	return host
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.String()
+	}
+	return "unknown"
 }
 
 // Crawl-dump directory management. Each /crawl invocation creates a
