@@ -315,8 +315,8 @@ func (c *Crawler) Run(dumpPath string) (runErr error) {
 		return err
 	}
 	c.client = &http.Client{
-		Timeout:       time.Duration(c.config.PageTimeoutSeconds) * time.Second,
-		Jar:           jar,
+		Timeout: time.Duration(c.config.PageTimeoutSeconds) * time.Second,
+		Jar:     jar,
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 			DialContext:     validator.TargetDialContext(c.config.AllowPrivateHosts),
