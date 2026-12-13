@@ -275,3 +275,21 @@ func TestOversizedHelloRejected(t *testing.T) {
 		t.Fatal("oversized hello was accepted")
 	}
 }
+
+func TestBridgeStopSignalsBackgroundWorkers(t *testing.T) {
+	srv := NewServer(ServerConfig{Token: "test-token", RuntimePath: filepath.Join(t.TempDir(), "runtime.json")})
+	if _, err := srv.StartNonBlocking(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-srv.stopped:
+	default:
+		t.Fatal("stop did not signal workers")
+	}
+	if err := srv.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}

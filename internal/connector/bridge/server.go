@@ -61,6 +61,8 @@ type Server struct {
 	discoveryLock string
 	tokenErr      error
 	stopOnce      sync.Once
+	stopped       chan struct{}
+	stopErr       error
 }
 
 // pendingCommand tracks a command sent to the extension awaiting its result.
@@ -114,6 +116,7 @@ func NewServer(cfg ServerConfig) *Server {
 		token:       cfg.Token,
 		runtimePath: cfg.RuntimePath,
 		tokenErr:    tokenErr,
+		stopped:     make(chan struct{}),
 	}
 }
 
@@ -128,7 +131,10 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	<-ctx.Done()
+	select {
+	case <-ctx.Done():
+	case <-s.stopped:
+	}
 	return addr, s.Stop()
 }
 
@@ -205,8 +211,8 @@ func (s *Server) startHTTP(ctx context.Context) (string, error) {
 
 // Stop gracefully shuts down the server.
 func (s *Server) Stop() error {
-	var stopErr error
 	s.stopOnce.Do(func() {
+		close(s.stopped)
 		s.logger.Info("bridge server shutting down")
 		s.failAllPending(NewStructuredResult("", false, nil, &ErrorInfo{Code: ErrCodeDisconnected, Message: "bridge server shutting down"}))
 
@@ -227,14 +233,14 @@ func (s *Server) Stop() error {
 		if s.server != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			stopErr = s.server.Shutdown(ctx)
+			s.stopErr = s.server.Shutdown(ctx)
 		}
-		if err := s.removeRuntimeState(); stopErr == nil {
-			stopErr = err
+		if err := s.removeRuntimeState(); s.stopErr == nil {
+			s.stopErr = err
 		}
 		s.releaseDiscoveryLock()
 	})
-	return stopErr
+	return s.stopErr
 }
 
 func (s *Server) failAllPending(template *Result) {
@@ -693,6 +699,8 @@ func (s *Server) pingLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-s.stopped:
 			return
 		case <-ticker.C:
 			ping := &Ping{ID: generateID(), Type: MsgPing, Timestamp: nowMs()}

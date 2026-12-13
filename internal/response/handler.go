@@ -37,6 +37,9 @@ func NewResponseHandler(webhookURL string) *ResponseHandler {
 		log:        logger.New(),
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 			Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 			},
@@ -61,13 +64,15 @@ func (h *ResponseHandler) Trigger(action Action) error {
 	if err != nil {
 		return fmt.Errorf("failed to trigger webhook: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	// Drain body for connection reuse
-	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024)); err != nil {
+	if n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024+1)); err != nil {
 		return fmt.Errorf("read webhook response: %w", err)
+	} else if n > 64*1024 {
+		return fmt.Errorf("webhook response exceeds size limit")
 	}
 
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("webhook returned status %d", resp.StatusCode)
 	}
 	return nil

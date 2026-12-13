@@ -269,3 +269,19 @@ No unverified release is approved.
   a completed feature. The health endpoint continues to work.
 - Add repeated race-test execution of the connector response regression to CI.
   Exact-head verification and all remaining release gates are required.
+
+### Report, bridge, and resource cleanup follow-up
+
+- Run 49075655433 passed the full build including the repeated connector
+  regression and live Chromium test, both container jobs, and dependency
+  checking; 146 lint and 13 HIGH source diagnostics remained.
+- The report output changes at `2c4d327` passed the build and container
+  jobs in run 49076280714. The bridge resource limits at `3ce875d` passed
+  the build and both container jobs in run 49076342981.
+- `12e9b83` rejects unsuccessful, malformed and oversized intelligence
+  feeds without replacing cached data and propagates crawler storage cleanup
+  errors. Follow-up bounds webhook responses, prevents redirects of incident
+  notifications, and signals bridge background workers on shutdown.
+- Fresh full verification, source quality, remaining functionality,
+  browser isolation, branch coverage, branch reconciliation and manual
+  acceptance remain required. No release approval is implied.
