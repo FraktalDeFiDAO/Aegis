@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,5 +60,50 @@ func TestDiscoveredBridgeTokenRequiresMatchingURLAndPrivateState(t *testing.T) {
 	}
 	if got := discoveredBridgeToken(matching); got != "" {
 		t.Fatal("accepted credential from group/world-readable state")
+	}
+}
+
+func TestBridgeOriginRejectsNonLocalAndRedirects(t *testing.T) {
+	for _, raw := range []string{"http://example.com:80", "http://localhost:9876", "http://127.0.0.1:0", "http://127.0.0.1:9876/path", "http://user@127.0.0.1:9876", "http://127.0.0.1:9876?x=y"} {
+		if err := validateBridgeHTTPURL(raw); err == nil {
+			t.Errorf("accepted forbidden bridge origin %q", raw)
+		}
+	}
+	calls := 0
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer source.Close()
+	client := localBridgeHTTPClient()
+	defer client.CloseIdleConnections()
+	resp, err := client.Get(source.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusFound || calls != 0 {
+		t.Fatal("bridge HTTP client followed redirect")
+	}
+}
+
+func TestPrivateRuntimeStateRejectsSymlink(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path := defaultRuntimeStatePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "other.json")
+	if err := os.WriteFile(other, []byte(`{"addr":"127.0.0.1:9876","token":"test"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, path); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	if _, err := readPrivateRuntimeState(path); err == nil {
+		t.Fatal("accepted symlink runtime state")
 	}
 }
