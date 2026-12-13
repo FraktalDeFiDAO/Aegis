@@ -206,3 +206,29 @@ green CI run as verification of this follow-up.
   subsequent checked runs. This does not establish source-level security or
   complete branch coverage. Remaining functional, live platform, store and
   branch-reconciliation gates continue to block release.
+
+### Follow-up validation and container hardening — 2026-12-12
+
+- The complete integration change `bc40bb8` passed its build job in run
+  49010179638. Lint reported 191 diagnostics, gosec reported 14 HIGH-rated
+  source diagnostics, and govulncheck reported no vulnerabilities.
+- `b13f0e9` fixes rate-limit eviction for existing clients, normalizes IP
+  keys, moves admission ahead of target resolution, bounds DNS lookup time,
+  rejects URL userinfo/invalid ports and special-purpose network ranges,
+  and adds an exact-limit native framing test. Build passed in run
+  49043461710; source quality gates still failed.
+- `c679951` removes unreachable renderer code (rendering remains
+  unavailable), eliminates duplicate acquisition HTTP requests, closes
+  idle connections and corrects the API contract. Build passed in run
+  49043574271; the formatting failure from import ordering is corrected
+  in this follow-up. The quality results must be checked again.
+- `c13dfcc` uses a matching Debian CGO build/runtime, non-root container
+  user, distro Chromium, allowlisted build context and explicit opt-ins
+  for host networking and the host container socket. Docker and Podman
+  smoke jobs are added to the reusable release gate; their verification
+  remains pending. No claim of browser sandbox or full egress isolation
+  is made. Mount ownership must be configured for the new runtime user.
+
+None of these commits establishes closure of the remaining source findings,
+80% branch coverage, unfinished functionality, divergent branches, or
+manual store/platform acceptance.
