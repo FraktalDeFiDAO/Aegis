@@ -34,7 +34,7 @@ func TestValidateTargetURL(t *testing.T) {
 		url     string
 		wantErr bool
 	}{
-		{"https://example.com", false},
+		{"https://1.1.1.1", false},
 		{"http://localhost:8080", true},
 		{"http://127.0.0.1", true},
 		{"http://10.0.0.1", true},
@@ -57,7 +57,7 @@ func TestValidateTargetHost(t *testing.T) {
 		host    string
 		wantErr bool
 	}{
-		{"example.com", false},
+		{"1.1.1.1", false},
 		{"localhost", true},
 		{"app.localhost", true},
 		{"127.0.0.1", true},

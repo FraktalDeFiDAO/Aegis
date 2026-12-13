@@ -114,3 +114,12 @@ podman run --rm --network none aegis-local --help
 docker build -f deploy/compose/Containerfile -t aegis-local .
 docker run --rm --network none aegis-local --help
 ```
+
+## Portable security regressions
+
+The release workflow also invokes the portable-security-tests job on Linux,
+macOS and Windows. It executes the validator package's filesystem confinement,
+atomic output, size-limit and network-policy regressions under the race
+detector. These are portable component tests, not full native-host installation
+or browser acceptance. If a platform cannot create a fixture symlink, the
+relevant test explicitly reports a skip; the skip is not proof of confinement.

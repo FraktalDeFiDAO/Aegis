@@ -127,3 +127,20 @@ jobs:
           "$ENGINE" build -f deploy/compose/Containerfile -t aegis-ci:local .
           test "$("$ENGINE" run --rm --network none --entrypoint id aegis-ci:local -u)" = 10001
           "$ENGINE" run --rm --network none aegis-ci:local --help
+
+  portable-security-tests:
+    name: Portable security tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Validate filesystem confinement and network policy
+        run: go test -count=1 -race -v ./internal/validator

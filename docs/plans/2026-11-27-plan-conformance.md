@@ -285,3 +285,17 @@ No unverified release is approved.
 - Fresh full verification, source quality, remaining functionality,
   browser isolation, branch coverage, branch reconciliation and manual
   acceptance remain required. No release approval is implied.
+
+### Retention ownership and portable security verification
+
+- Run 49076660694 at `ce89c18` passed build, Chromium integration and both
+  container jobs. The quality gate reported 118 lint diagnostics, 13 HIGH
+  source findings and no dependency vulnerabilities.
+- `0f84ef2` requires explicit ownership markers for automatic dump retention
+  and rejects group/world-writable roots. Unmarked legacy directories are not
+  pruned automatically. Render-check HTTP acquisition requires certificate
+  verification and rejects oversized bodies rather than accepting truncation.
+- Add validator tests for invalid limits, non-regular files and interrupted
+  writes. Add Linux/macOS/Windows validator race-test jobs to reusable CI.
+  This is partial cross-platform verification; full browser, native-host,
+  publisher/store acceptance, branch coverage and feature completeness remain open.
