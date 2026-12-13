@@ -89,11 +89,13 @@ func (s *Server) Start(addr string) error {
 	mux.HandleFunc("/health", s.handleHealth)
 
 	srv := &http.Server{
-		Addr:         addr,
-		Handler:      mux,
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  120 * time.Second,
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		MaxHeaderBytes:    16 * 1024,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	s.logger.Info("Starting API server", "addr", addr)
@@ -137,6 +139,9 @@ func (s *Server) handleCrawl(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg.MaxPages == 0 {
 		cfg.MaxPages = 100
+	}
+	if cfg.RenderMaxBytes == 0 {
+		cfg.RenderMaxBytes = 8 * 1024 * 1024
 	}
 	cfg.ScreenshotPath, cfg.DownloadPath, cfg.CaptureDir = "", "", ""
 	// Admit before DNS resolution to bound pending validation as well as jobs.
