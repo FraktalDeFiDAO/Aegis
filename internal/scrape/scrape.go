@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -197,7 +198,7 @@ func (c Config) normalize() (Config, error) {
 }
 
 // ScrapeScope crawls every in-scope target and saves a manifest and assets.
-func ScrapeScope(projectDir string, scopePath string, cfg Config) error {
+func ScrapeScope(projectDir string, scopePath string, cfg Config) (runErr error) {
 	normalized, err := cfg.normalize()
 	if err != nil {
 		return err
@@ -222,7 +223,7 @@ func ScrapeScope(projectDir string, scopePath string, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer func() { runErr = errors.Join(runErr, store.Close()) }()
 
 	if cfg.EnableScreenshot {
 		if cfg.ScreenshotPath == "" {
@@ -233,7 +234,10 @@ func ScrapeScope(projectDir string, scopePath string, cfg Config) error {
 		}
 	}
 
-	jar, _ := cookiejar.New(nil)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return err
+	}
 	pageClient := &http.Client{
 		Timeout:       time.Duration(cfg.PageTimeoutSeconds) * time.Second,
 		Jar:           jar,
@@ -246,6 +250,9 @@ func ScrapeScope(projectDir string, scopePath string, cfg Config) error {
 		Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DialContext: validator.TargetDialContext(cfg.AllowPrivateHosts)},
 		CheckRedirect: validator.RedirectPolicy(cfg.AllowPrivateHosts),
 	}
+
+	defer pageClient.CloseIdleConnections()
+	defer downloadClient.CloseIdleConnections()
 
 	s := &Scraper{
 		cfg:        cfg,
@@ -450,7 +457,11 @@ func (s *Scraper) processRenderedPage(browser *rod.Browser, pageURL string, outp
 	if s.cfg.PageTimeoutSeconds > 0 {
 		page = page.Timeout(time.Duration(s.cfg.PageTimeoutSeconds) * time.Second)
 	}
-	defer page.Close()
+	defer func() {
+		if err := page.Close(); err != nil {
+			s.log.Warn("page cleanup failed", "error", err)
+		}
+	}()
 
 	if s.cfg.SessionPath != "" {
 		if len(s.cfg.SessionKey) == 0 {
@@ -613,7 +624,11 @@ func (s *Scraper) captureScreenshot(browser *rod.Browser, pageURL string, output
 	if s.cfg.PageTimeoutSeconds > 0 {
 		page = page.Timeout(time.Duration(s.cfg.PageTimeoutSeconds) * time.Second)
 	}
-	defer page.Close()
+	defer func() {
+		if err := page.Close(); err != nil {
+			s.log.Warn("page cleanup failed", "error", err)
+		}
+	}()
 
 	if s.cfg.SessionPath != "" {
 		if len(s.cfg.SessionKey) == 0 {
@@ -1080,7 +1095,7 @@ func fetchHTML(client *http.Client, rawURL string, userAgent string, headers map
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return "", fmt.Errorf("fetch %s: status %d", rawURL, resp.StatusCode)
@@ -1476,7 +1491,7 @@ func fetchToFile(client *http.Client, rawURL string, dest string, userAgent stri
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("fetch %s: status %d", rawURL, resp.StatusCode)

@@ -5,12 +5,14 @@ package intel
 import (
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/coppertone/bug-hunter/app/aegis/internal/logger"
+	"github.com/coppertone/bug-hunter/app/aegis/internal/validator"
 )
 
 // ThreatFeed represents a data source for threat intelligence.
@@ -48,6 +50,7 @@ func NewIntelManager() *IntelManager {
 // all registered threat feeds. It returns an error if any feed fails to fetch
 // or decode, while still attempting remaining feeds and caching successful ones.
 func (m *IntelManager) FetchUpdates() error {
+	defer m.httpClient.CloseIdleConnections()
 	var errs []error
 	for _, feed := range m.feeds {
 		m.log.Info("Fetching threat intel", "feed", feed.Name)
@@ -58,21 +61,27 @@ func (m *IntelManager) FetchUpdates() error {
 			continue
 		}
 
-		// Decode and close response body immediately to prevent resource leaks
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			errs = append(errs, fmt.Errorf("feed %s returned HTTP %d", feed.Name, resp.StatusCode))
+			if err := resp.Body.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close %s: %w", feed.Name, err))
+			}
+			continue
+		}
+		body, readErr := validator.ReadBoundedBody(resp.Body)
+		closeErr := resp.Body.Close()
+		if err := errors.Join(readErr, closeErr); err != nil {
+			errs = append(errs, fmt.Errorf("read %s: %w", feed.Name, err))
+			continue
+		}
 		var data interface{}
-		decodeErr := json.NewDecoder(resp.Body).Decode(&data)
-		resp.Body.Close()
-		if decodeErr != nil {
-			m.log.Error("Failed to decode feed", "feed", feed.Name, "error", decodeErr)
-			errs = append(errs, fmt.Errorf("decode %s: %w", feed.Name, decodeErr))
+		if err := json.Unmarshal(body, &data); err != nil {
+			errs = append(errs, fmt.Errorf("decode %s: %w", feed.Name, err))
 			continue
 		}
 		m.cache.Store(feed.Name, data)
 	}
-	if len(errs) > 0 {
-		return fmt.Errorf("intel update errors: %d feed(s) failed", len(errs))
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // IsMalicious checks if a URL is known in the threat cache

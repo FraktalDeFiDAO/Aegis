@@ -251,7 +251,7 @@ func existingBridge(ctx context.Context, addr string) bool {
 	if err != nil {
 		return false
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	var info struct {
 		ProtocolVersion int  `json:"protocolVersion"`
 		PendingCommands *int `json:"pendingCommands"`

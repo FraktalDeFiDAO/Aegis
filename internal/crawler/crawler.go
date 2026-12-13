@@ -4,7 +4,9 @@ package crawler
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -90,7 +92,9 @@ func (c *Crawler) getBrowser() (*rod.Browser, error) {
 				return nil, nil // connector mode returns nil rod.Browser
 			}
 			c.log.Warn("Extension connection lost, reconnecting...")
-			c.connector.Close()
+			if err := c.connector.Close(); err != nil {
+				c.log.Warn("connector cleanup failed", "error", err)
+			}
 			c.connector = nil
 		}
 
@@ -244,7 +248,7 @@ func (c Config) Normalize() (Config, error) {
 //   - dumpPath: Local directory where HTML mirrors will be stored.
 //
 // Returns an error if the browser fails to launch or directories cannot be created.
-func (c *Crawler) Run(dumpPath string) error {
+func (c *Crawler) Run(dumpPath string) (runErr error) {
 	cfg, err := c.config.Normalize()
 	if err != nil {
 		return err
@@ -258,8 +262,12 @@ func (c *Crawler) Run(dumpPath string) error {
 	defer func() {
 		c.browserMu.Lock()
 		if c.browser != nil {
-			_ = c.browser.Close()
+			runErr = errors.Join(runErr, c.browser.Close())
 			c.browser = nil
+		}
+		if c.connector != nil {
+			runErr = errors.Join(runErr, c.connector.Close())
+			c.connector = nil
 		}
 		c.browserMu.Unlock()
 	}()
@@ -299,17 +307,23 @@ func (c *Crawler) Run(dumpPath string) error {
 	}
 	c.store = store
 	defer func() {
-		if err := store.Close(); err != nil && c.log != nil {
-			c.log.Error("failed to close crawl database", "error", err)
-		}
+		runErr = errors.Join(runErr, store.Close())
 	}()
 
-	jar, _ := cookiejar.New(nil)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return err
+	}
 	c.client = &http.Client{
 		Timeout:       time.Duration(c.config.PageTimeoutSeconds) * time.Second,
 		Jar:           jar,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+			DialContext:     validator.TargetDialContext(c.config.AllowPrivateHosts),
+		},
 		CheckRedirect: validator.RedirectPolicy(c.config.AllowPrivateHosts),
 	}
+	defer c.client.CloseIdleConnections()
 	c.applySessionCookies()
 
 	return c.coordinator(dumpPath)
@@ -458,7 +472,11 @@ func (c *Crawler) processPage(urlStr string, depth int, dumpPath string) (links 
 			if c.config.PageTimeoutSeconds > 0 {
 				page = page.Timeout(time.Duration(c.config.PageTimeoutSeconds) * time.Second)
 			}
-			defer page.Close()
+			defer func() {
+				if closeErr := page.Close(); closeErr != nil {
+					c.log.Warn("page cleanup failed", "error", closeErr)
+				}
+			}()
 
 			// Load session if available
 			if c.sessionPath != "" {
@@ -701,7 +719,7 @@ func (c *Crawler) fetchHTML(ctx context.Context, rawURL string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return "", fmt.Errorf("fetch %s: status %d", rawURL, resp.StatusCode)
@@ -906,7 +924,7 @@ func (c *Crawler) fetchToFile(rawURL string, dest string, base string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("fetch %s: status %d", rawURL, resp.StatusCode)
