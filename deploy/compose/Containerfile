@@ -1,47 +1,22 @@
-# Multi-stage build so the runtime image stays minimal.
-FROM docker.io/library/golang:1.26.12 AS builder
-
+# Use matching Debian releases for the CGO build and runtime.
+FROM docker.io/library/golang:1.26.12-bookworm AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+RUN CGO_ENABLED=1 go build -mod=readonly -trimpath -o /out/aegis ./cmd/aegis/
 
-COPY . .
-RUN CGO_ENABLED=1 go build -mod=readonly -o .agents/bin/aegis ./cmd/aegis/
-
-FROM registry.fedoraproject.org/fedora:41
-RUN dnf -y install \
-    alsa-lib \
-    at-spi2-atk \
-    atk \
-    cairo \
-    ca-certificates \
-    cups-libs \
-    dbus-glib \
-    glib2 \
-    gtk3 \
-    libX11 \
-    libXcomposite \
-    libXcursor \
-    libXdamage \
-    libXext \
-    libXfixes \
-    libXi \
-    libXrandr \
-    libXrender \
-    libXScrnSaver \
-    libXtst \
-    libxcb \
-    libxkbcommon \
-    libxkbcommon-x11 \
-    libdrm \
-    mesa-libgbm \
-    nss \
-    pango \
-    xorg-x11-fonts-Type1 \
-    xorg-x11-fonts-misc \
-  && dnf clean all \
-  && rm -rf /var/cache/dnf
-
-COPY --from=builder .agents/bin/aegis /usr/local/bin/aegis
-
+FROM docker.io/library/debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates chromium fonts-liberation \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 10001 aegis \
+ && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin aegis \
+ && mkdir -p /runtime/session /runtime/dump /workspace \
+ && chown -R 10001:10001 /runtime /workspace
+COPY --from=builder /out/aegis /usr/local/bin/aegis
+ENV HOME=/home/aegis
+WORKDIR /workspace
+USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/aegis"]

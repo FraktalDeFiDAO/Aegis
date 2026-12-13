@@ -92,3 +92,25 @@ v1.1.4, gofmt, and fresh race/statement-coverage checks. Release candidate
 packaging depends on successful reusable CI. The statement coverage artifact is
 not proof of the 80% branch-coverage requirement; manual release acceptance
 remains necessary.
+
+## Container build and developer isolation
+
+The runtime image uses a non-root UID/GID (10001), matching Debian build/runtime
+releases and a distro-managed Chromium package. Prepare host bind-mounted output
+directories for the container user; for rootless Podman, use an appropriate
+user-namespace mapping (for example, `--userns=keep-id:uid=10001,gid=10001`).
+The default developer wrapper no longer mounts the host Podman/Docker socket or
+uses host networking. If an isolated test specifically requires host network
+access, opt in with `AEGIS_DEV_HOST_NETWORK=1`. Only trusted local tooling that
+actually needs container-engine access should use `AEGIS_DEV_PODMAN_SOCKET=1`.
+
+The CI container smoke job builds with both engines and checks non-root
+execution of the CLI. It does not demonstrate browser sandboxing, complete
+crawl egress isolation, or compatibility with every host bind-mount layout.
+
+```sh
+podman build -f deploy/compose/Containerfile -t aegis-local .
+podman run --rm --network none aegis-local --help
+docker build -f deploy/compose/Containerfile -t aegis-local .
+docker run --rm --network none aegis-local --help
+```

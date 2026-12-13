@@ -100,3 +100,28 @@ jobs:
           name: go-statement-coverage
           path: coverage.out
           if-no-files-found: error
+
+  container-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [docker, podman]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Podman if needed
+        if: matrix.engine == 'podman'
+        run: |
+          if ! command -v podman >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y podman
+          fi
+      - name: Build and verify non-root image
+        env:
+          ENGINE: ${{ matrix.engine }}
+        shell: bash
+        run: |
+          "$ENGINE" build -f deploy/compose/Containerfile -t aegis-ci:local .
+          test "$("$ENGINE" run --rm --network none --entrypoint id aegis-ci:local -u)" = 10001
+          "$ENGINE" run --rm --network none aegis-ci:local --help

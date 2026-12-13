@@ -1,0 +1,17 @@
+# The image builds Go source only; do not send git metadata, captures,
+# session files, local credentials, workspace data, or generated reports.
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+!deploy/
+!deploy/compose/
+!deploy/compose/Containerfile
+**/.env
+**/.env.*
+**/*.session
+**/session_lock.json
+**/runtime.json
