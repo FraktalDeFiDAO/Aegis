@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import tempfile
 
 NAME = "com.aegis.bridge"
 BROWSERS = {
@@ -68,6 +69,22 @@ def register_windows(registry_path, manifest_path):
         winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest_path))
 
 
+def atomic_install(destination, mode, writer):
+    """Write a new private file exclusively before replacing its destination."""
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temp_name = tempfile.mkstemp(prefix=".aegis-", suffix=".tmp", dir=destination.parent)
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            writer(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temp.chmod(mode)
+        os.replace(temp, destination)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", choices=BROWSERS["linux"], default="brave")
@@ -101,16 +118,10 @@ def main():
         print(f"Extension ID: {extension_id}\nNative host: {executable}\nManifest: {manifest_path}\nRegistration: {registration}")
         if args.dry_run:
             return
-        executable.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temp_binary = executable.with_suffix(".tmp")
-        shutil.copyfile(binary, temp_binary)
-        temp_binary.chmod(0o700)
-        temp_binary.replace(executable)
-        manifest_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        temp_manifest = manifest_path.with_suffix(".tmp")
-        temp_manifest.write_text(json.dumps(manifest, indent=2) + "\n")
-        temp_manifest.chmod(0o600)
-        temp_manifest.replace(manifest_path)
+        with binary.open("rb") as source:
+            atomic_install(executable, 0o700, lambda stream: shutil.copyfileobj(source, stream))
+        encoded_manifest = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+        atomic_install(manifest_path, 0o600, lambda stream: stream.write(encoded_manifest))
         if args.platform == "windows":
             register_windows(registration, manifest_path)
         print("Installed. Reload Aegis in the browser extension manager to enable nativeMessaging and automatic startup.")

@@ -123,3 +123,9 @@ atomic output, size-limit and network-policy regressions under the race
 detector. These are portable component tests, not full native-host installation
 or browser acceptance. If a platform cannot create a fixture symlink, the
 relevant test explicitly reports a skip; the skip is not proof of confinement.
+
+The portable security matrix also executes native-host installer fixture
+tests using the running Python executable as a stand-in binary. Installation
+writes use exclusive temporary files and atomic replacement. These tests
+exercise isolated manifest paths and Windows registry dry-run output; they
+do not register a real browser native host or validate Windows ACLs.

@@ -299,3 +299,17 @@ No unverified release is approved.
   writes. Add Linux/macOS/Windows validator race-test jobs to reusable CI.
   This is partial cross-platform verification; full browser, native-host,
   publisher/store acceptance, branch coverage and feature completeness remain open.
+
+### Native-host installer and portable verification
+
+- Run 49077679429 at `74d163f` passed full build and Chromium integration,
+  Docker/Podman smoke tests and Linux/macOS/Windows validator race tests.
+  Quality reported 117 lint diagnostics, 12 HIGH-rated source diagnostics,
+  and no dependency vulnerabilities.
+- Replace predictable native installer temporary filenames with exclusive
+  files, clean up interrupted writes, and add regression tests preserving
+  previous files on failed writes. Run portable installer fixtures on all
+  three CI platforms. Actual browser registration and Windows ACL behavior
+  remain manual acceptance requirements.
+- Check fixture response-write errors instead of silently losing test data.
+  Exact-head verification is still required.

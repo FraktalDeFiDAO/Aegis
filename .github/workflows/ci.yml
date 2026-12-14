@@ -144,3 +144,8 @@ jobs:
           cache: true
       - name: Validate filesystem confinement and network policy
         run: go test -count=1 -race -v ./internal/validator
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test native-host installer in isolated fixture directories
+        run: python scripts/test-install-native-host.py

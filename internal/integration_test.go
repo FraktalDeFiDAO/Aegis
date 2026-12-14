@@ -19,10 +19,15 @@ func TestFullWorkflowIntegration(t *testing.T) {
 	// 1. Setup Mock Server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		if r.URL.Path == "/" {
-			w.Write([]byte(`<html><body><h1>Welcome</h1><a href="/secret">Go to secrets</a><script>eval("alert(1)")</script></body></html>`))
-		} else if r.URL.Path == "/secret" {
-			w.Write([]byte(`<html><body><p>Internal API Key: AIzaSyB-123456789</p><a href="http://evil.com/redirect">Bad Link</a></body></html>`))
+		switch r.URL.Path {
+		case "/":
+			if _, err := w.Write([]byte(`<html><body><h1>Welcome</h1><a href="/secret">Go to secrets</a><script>eval("alert(1)")</script></body></html>`)); err != nil {
+				t.Error(err)
+			}
+		case "/secret":
+			if _, err := w.Write([]byte(`<html><body><p>Internal API Key: AIzaSyB-123456789</p><a href="http://evil.com/redirect">Bad Link</a></body></html>`)); err != nil {
+				t.Error(err)
+			}
 		}
 	}))
 	defer server.Close()
@@ -94,14 +99,23 @@ func TestCrawlerDepthLimit(t *testing.T) {
 	// Test that crawler respects depth limits
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		if r.URL.Path == "/" {
-			w.Write([]byte(`<html><body><h1>Home</h1><a href="/page1">Page 1</a></body></html>`))
-		} else if r.URL.Path == "/page1" {
-			w.Write([]byte(`<html><body><h1>Page 1</h1><a href="/page2">Page 2</a></body></html>`))
-		} else if r.URL.Path == "/page2" {
-			w.Write([]byte(`<html><body><h1>Page 2</h1><a href="/page3">Page 3</a></body></html>`))
-		} else {
-			w.Write([]byte(`<html><body><h1>Other page</h1></body></html>`))
+		switch r.URL.Path {
+		case "/":
+			if _, err := w.Write([]byte(`<html><body><h1>Home</h1><a href="/page1">Page 1</a></body></html>`)); err != nil {
+				t.Error(err)
+			}
+		case "/page1":
+			if _, err := w.Write([]byte(`<html><body><h1>Page 1</h1><a href="/page2">Page 2</a></body></html>`)); err != nil {
+				t.Error(err)
+			}
+		case "/page2":
+			if _, err := w.Write([]byte(`<html><body><h1>Page 2</h1><a href="/page3">Page 3</a></body></html>`)); err != nil {
+				t.Error(err)
+			}
+		default:
+			if _, err := w.Write([]byte(`<html><body><h1>Other page</h1></body></html>`)); err != nil {
+				t.Error(err)
+			}
 		}
 	}))
 	defer server.Close()
