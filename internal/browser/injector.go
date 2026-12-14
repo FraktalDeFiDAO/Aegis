@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -14,11 +15,14 @@ import (
 
 // Injector provides methods for programmatic payload injection and event triggering
 type Injector struct {
-	page          *rod.Page
-	browser       *rod.Browser
-	timeout       time.Duration
-	dialogHandler chan bool
-	consoleErrors []string
+	page           *rod.Page
+	timeout        time.Duration
+	dialogHandler  chan bool
+	consoleMu      sync.Mutex
+	listenerCancel context.CancelFunc
+	listenerDone   chan struct{}
+	operationMu    sync.Mutex
+	consoleErrors  []string
 }
 
 // InjectorOption configures the injector
@@ -52,16 +56,31 @@ func NewInjector(page *rod.Page, opts ...InjectorOption) *Injector {
 
 // setupConsoleListener captures console messages
 func (i *Injector) setupConsoleListener() {
-	go i.page.EachEvent(func(e *proto.RuntimeConsoleAPICalled) {
+	ctx, cancel := context.WithCancel(i.page.GetContext())
+	i.listenerCancel = cancel
+	i.listenerDone = make(chan struct{})
+	wait := i.page.Context(ctx).EachEvent(func(e *proto.RuntimeConsoleAPICalled) {
 		if e.Type == proto.RuntimeConsoleAPICalledTypeError {
 			for _, arg := range e.Args {
 				val := arg.Value.Str()
 				if val != "" {
-					i.consoleErrors = append(i.consoleErrors, val)
+					i.recordConsoleError(val)
 				}
 			}
 		}
-	})()
+	})
+	go func() {
+		defer close(i.listenerDone)
+		wait()
+	}()
+}
+
+// Close releases the console listener. It does not close the caller-owned page.
+func (i *Injector) Close() {
+	if i.listenerCancel != nil {
+		i.listenerCancel()
+		<-i.listenerDone
+	}
 }
 
 // InjectionResult holds the result of a payload injection
@@ -76,20 +95,35 @@ type InjectionResult struct {
 
 // InjectPayload injects a payload into a specified element
 func (i *Injector) InjectPayload(selector string, payload string) (*InjectionResult, error) {
+	i.operationMu.Lock()
+	defer i.operationMu.Unlock()
+	return i.injectPayload(selector, payload)
+}
+
+func (i *Injector) injectPayload(selector string, payload string) (*InjectionResult, error) {
 	result := &InjectionResult{}
 
-	ctx, cancel := context.WithTimeout(context.Background(), i.timeout)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(i.page.GetContext(), i.timeout)
 
 	// Setup dialog handler
 	dialogChan := make(chan string, 1)
-	i.page.EachEvent(func(e *proto.PageJavascriptDialogOpening) {
-		result.DialogTriggered = true
-		result.DialogMessage = e.Message
-		dialogChan <- e.Message
-		// Dismiss the dialog
-		_ = proto.PageHandleJavaScriptDialog{Accept: true}.Call(i.page)
+	dialogPage := i.page.Context(ctx)
+	wait := dialogPage.EachEvent(func(e *proto.PageJavascriptDialogOpening) {
+		// Never accept a confirmation automatically.
+		if err := (proto.PageHandleJavaScriptDialog{Accept: false}).Call(dialogPage); err != nil {
+			i.recordConsoleError("dialog dismissal failed: " + err.Error())
+		}
+		select {
+		case dialogChan <- e.Message:
+		default:
+		}
 	})
+	done := make(chan struct{})
+	go func() { defer close(done); wait() }()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
 	// Find the element
 	element, err := i.page.Context(ctx).Element(selector)
@@ -132,13 +166,16 @@ func (i *Injector) InjectPayload(selector string, payload string) (*InjectionRes
 	select {
 	case msg := <-dialogChan:
 		result.DialogMessage = msg
+		result.DialogTriggered = true
 		result.Success = true
+	case <-ctx.Done():
+		return result, ctx.Err()
 	case <-time.After(500 * time.Millisecond):
 		// No dialog triggered
 	}
 
 	// Capture console errors
-	result.ConsoleErrors = i.consoleErrors
+	result.ConsoleErrors = i.CaptureConsoleErrors()
 
 	return result, nil
 }
@@ -158,9 +195,11 @@ func (i *Injector) injectIntoInput(element *rod.Element, payload string) error {
 	}
 
 	// Trigger events
-	i.TriggerEvent(element, "input")
-	i.TriggerEvent(element, "change")
-	i.TriggerEvent(element, "blur")
+	for _, name := range []string{"input", "change", "blur"} {
+		if err := i.TriggerEvent(element, name); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }
@@ -293,6 +332,9 @@ func (i *Injector) TriggerMouseEvent(element *rod.Element, eventName string) err
 
 // TriggerKeyboardEvent triggers a keyboard event on an element
 func (i *Injector) TriggerKeyboardEvent(element *rod.Element, eventName string, key string) error {
+	if key == "" {
+		return fmt.Errorf("keyboard event requires a key")
+	}
 	_, err := element.Eval(fmt.Sprintf(`() => {
 		var event = new KeyboardEvent(%q, {
 			key: %q,
@@ -317,12 +359,32 @@ func (i *Injector) CheckDialogTriggered() bool {
 
 // CaptureConsoleErrors returns captured console errors
 func (i *Injector) CaptureConsoleErrors() []string {
-	return i.consoleErrors
+	i.consoleMu.Lock()
+	defer i.consoleMu.Unlock()
+	return append([]string(nil), i.consoleErrors...)
+}
+
+// recordConsoleError retains bounded diagnostic history.
+func (i *Injector) recordConsoleError(message string) {
+	i.consoleMu.Lock()
+	defer i.consoleMu.Unlock()
+	const maxEntries = 256
+	const maxMessageBytes = 4096
+	if len(message) > maxMessageBytes {
+		message = message[:maxMessageBytes]
+	}
+	if len(i.consoleErrors) >= maxEntries {
+		copy(i.consoleErrors, i.consoleErrors[1:])
+		i.consoleErrors = i.consoleErrors[:maxEntries-1]
+	}
+	i.consoleErrors = append(i.consoleErrors, message)
 }
 
 // ClearConsoleErrors clears the captured console errors
 func (i *Injector) ClearConsoleErrors() {
-	i.consoleErrors = []string{}
+	i.consoleMu.Lock()
+	defer i.consoleMu.Unlock()
+	i.consoleErrors = nil
 }
 
 // ExecuteScript executes arbitrary JavaScript and returns the result
@@ -336,6 +398,8 @@ func (i *Injector) ExecuteScript(script string) (interface{}, error) {
 
 // TestXSSPayload tests an XSS payload and returns detailed results
 func (i *Injector) TestXSSPayload(targetURL, selector, payload string) (*XSSTestResult, error) {
+	i.operationMu.Lock()
+	defer i.operationMu.Unlock()
 	result := &XSSTestResult{
 		URL:     targetURL,
 		Payload: payload,
@@ -346,37 +410,23 @@ func (i *Injector) TestXSSPayload(targetURL, selector, payload string) (*XSSTest
 	if err != nil {
 		return result, err
 	}
-	i.page.MustWaitLoad()
+	if err := i.page.WaitLoad(); err != nil {
+		return result, err
+	}
 
 	// Clear console errors
 	i.ClearConsoleErrors()
 
-	// Setup dialog watcher
-	dialogTriggered := false
-	dialogMessage := ""
-
-	i.page.EachEvent(func(e *proto.PageJavascriptDialogOpening) {
-		dialogTriggered = true
-		dialogMessage = e.Message
-		_ = proto.PageHandleJavaScriptDialog{Accept: true}.Call(i.page)
-	})
-
 	// Inject payload
-	injResult, err := i.InjectPayload(selector, payload)
+	injResult, err := i.injectPayload(selector, payload)
 	if err != nil {
 		result.Error = err.Error()
 		return result, err
 	}
 
-	// Wait for potential execution
-	time.Sleep(500 * time.Millisecond)
-
-	// Check results
-	result.DialogTriggered = dialogTriggered || injResult.DialogTriggered
-	result.DialogMessage = dialogMessage
-	if result.DialogMessage == "" {
-		result.DialogMessage = injResult.DialogMessage
-	}
+	// Only report the scoped operation's observed dialog.
+	result.DialogTriggered = injResult.DialogTriggered
+	result.DialogMessage = injResult.DialogMessage
 	result.ConsoleErrors = i.CaptureConsoleErrors()
 	result.Vulnerable = result.DialogTriggered
 
@@ -450,7 +500,9 @@ func (i *Injector) GetDOMState() (*DOMState, error) {
 	localStorage, err := i.page.Eval(`() => JSON.stringify(localStorage)`)
 	if err == nil {
 		var ls map[string]string
-		json.Unmarshal([]byte(localStorage.Value.Str()), &ls)
+		if err := json.Unmarshal([]byte(localStorage.Value.Str()), &ls); err != nil {
+			return nil, err
+		}
 		state.LocalStorage = ls
 	}
 
@@ -458,7 +510,9 @@ func (i *Injector) GetDOMState() (*DOMState, error) {
 	sessionStorage, err := i.page.Eval(`() => JSON.stringify(sessionStorage)`)
 	if err == nil {
 		var ss map[string]string
-		json.Unmarshal([]byte(sessionStorage.Value.Str()), &ss)
+		if err := json.Unmarshal([]byte(sessionStorage.Value.Str()), &ss); err != nil {
+			return nil, err
+		}
 		state.SessionStorage = ss
 	}
 
@@ -475,7 +529,9 @@ func (i *Injector) GetDOMState() (*DOMState, error) {
 		return JSON.stringify(forms);
 	}`)
 	if err == nil {
-		json.Unmarshal([]byte(forms.Value.Str()), &state.Forms)
+		if err := json.Unmarshal([]byte(forms.Value.Str()), &state.Forms); err != nil {
+			return nil, err
+		}
 	}
 
 	return state, nil

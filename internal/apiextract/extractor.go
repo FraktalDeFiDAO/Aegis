@@ -4,7 +4,6 @@ package apiextract
 import (
 	"crypto/tls"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -54,7 +53,7 @@ func NewExtractor(opts ...ExtractorOption) *Extractor {
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{},
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 			},
 		},
 	}
@@ -63,6 +62,7 @@ func NewExtractor(opts ...ExtractorOption) *Extractor {
 	}
 	e.httpClient.Timeout = e.timeout
 	e.httpClient.CheckRedirect = validator.RedirectPolicy(e.allowPrivateHosts)
+	e.httpClient.Transport.(*http.Transport).DialContext = validator.TargetDialContext(e.allowPrivateHosts)
 	return e
 }
 
@@ -103,9 +103,12 @@ func (e *Extractor) Extract(baseURL string, page interface{}) (*ExtractResult, e
 	if err != nil {
 		return result, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := validator.ReadBoundedBody(resp.Body)
+	if err != nil {
+		return result, err
+	}
 	content := string(body)
 
 	// Extract REST APIs
@@ -185,4 +188,11 @@ func resolveURL(base, ref string) string {
 // GenerateReport generates JSON report
 func (e *Extractor) GenerateReport(result *ExtractResult) ([]byte, error) {
 	return json.MarshalIndent(result, "", "  ")
+}
+
+// Close releases idle HTTP connections.
+func (e *Extractor) Close() {
+	if e.httpClient != nil {
+		e.httpClient.CloseIdleConnections()
+	}
 }

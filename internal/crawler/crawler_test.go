@@ -97,7 +97,7 @@ func TestCrawlerFeatures(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprintf(w, `<!doctype html>
+		if _, err := fmt.Fprintf(w, `<!doctype html>
 <html>
 <head>
 <style>body { height: 2000px; }</style>
@@ -118,7 +118,9 @@ window.addEventListener('scroll', () => {
 <div id="session"></div>
 <div id="scroll-marker">not-scrolled</div>
 </body>
-</html>`, r.UserAgent())
+</html>`, r.UserAgent()); err != nil {
+			t.Errorf("write fixture: %v", err)
+		}
 	}))
 	defer server.Close()
 
@@ -181,7 +183,11 @@ func assertRenderCheckRecorded(t *testing.T, dumpPath string) {
 	if err != nil {
 		t.Fatalf("open crawl db: %v", err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 
 	var count int
 	if err := db.QueryRow("SELECT COUNT(*) FROM render_checks").Scan(&count); err != nil {

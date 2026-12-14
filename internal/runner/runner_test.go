@@ -27,21 +27,31 @@ func TestRunner_FullCoverage(t *testing.T) {
 		case "/login":
 			if r.Method == "POST" {
 				// Simulate login return a token in a div
-				fmt.Fprintln(w, `<html><body><div id="secret-token">secret-12345</div><div id="welcome">Welcome Admin</div></body></html>`)
+				if _, err := fmt.Fprintln(w, `<html><body><div id="secret-token">secret-12345</div><div id="welcome">Welcome Admin</div></body></html>`); err != nil {
+					t.Error(err)
+				}
 			} else {
-				fmt.Fprintln(w, `<html><body><form method="POST"><input name="user"/><button id="btn-login">Login</button></form></body></html>`)
+				if _, err := fmt.Fprintln(w, `<html><body><form method="POST"><input name="user"/><button id="btn-login">Login</button></form></body></html>`); err != nil {
+					t.Error(err)
+				}
 			}
 		case "/admin":
 			// Access check
 			token := r.URL.Query().Get("token")
 			if token == "secret-12345" {
-				fmt.Fprintln(w, `<html><body><div id="admin-panel">Admin Panel Access Granted</div></body></html>`)
+				if _, err := fmt.Fprintln(w, `<html><body><div id="admin-panel">Admin Panel Access Granted</div></body></html>`); err != nil {
+					t.Error(err)
+				}
 			} else {
-				fmt.Fprintln(w, `<html><body><div id="error">Access Denied</div></body></html>`)
+				if _, err := fmt.Fprintln(w, `<html><body><div id="error">Access Denied</div></body></html>`); err != nil {
+					t.Error(err)
+				}
 			}
 		case "/search":
 			q := r.URL.Query().Get("q")
-			fmt.Fprintf(w, `<html><body><div id="result">You searched: %s</div></body></html>`, q)
+			if _, err := fmt.Fprintf(w, `<html><body><div id="result">You searched: %s</div></body></html>`, q); err != nil {
+				t.Error(err)
+			}
 		}
 	}))
 	defer ts.Close()

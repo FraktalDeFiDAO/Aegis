@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,5 +49,24 @@ func TestNeedsRenderingHeuristic(t *testing.T) {
 				t.Fatalf("needs rendering=%v want %v", res.NeedsRendering, tc.wantRendered)
 			}
 		})
+	}
+}
+
+func TestRenderCheckRejectsInsecureTLS(t *testing.T) {
+	_, err := NeedsRendering(context.Background(), "https://127.0.0.1:1", Options{InsecureTLS: true, Verify: VerifyNever})
+	if err == nil || !strings.Contains(err.Error(), "trusted CA") {
+		t.Fatalf("expected TLS policy error, got %v", err)
+	}
+}
+
+func TestRenderCheckRejectsOversizedBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(strings.Repeat("x", 129)))
+	}))
+	defer server.Close()
+	_, err := NeedsRendering(context.Background(), server.URL, Options{MaxBytes: 128, Verify: VerifyNever})
+	if err == nil {
+		t.Fatal("oversized response silently truncated")
 	}
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TAG="${GO_TAG:-1.25}"
+TAG="${GO_TAG:-1.26.12}"
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 REPO_ROOT="$(cd "$REPO_ROOT" && pwd)"
@@ -31,7 +31,6 @@ PODMAN_SOCK="/run/user/${UID_VAL}/podman/podman.sock"
 podman_args=(
 	run --rm
 	--userns=keep-id
-	--net=host
 	--security-opt label=disable
 	-v "${REPO_ROOT}:/src"
 	-v "${GOPATH_HOST}:/go"
@@ -42,6 +41,10 @@ podman_args=(
 	-e "CGO_ENABLED=1"
 )
 
+if [[ "${AEGIS_DEV_HOST_NETWORK:-0}" == "1" ]]; then
+	podman_args+=(--net=host)
+fi
+
 WORKSPACE_PATH="${REPO_ROOT}/workspace"
 if [[ -d "$WORKSPACE_PATH" ]]; then
 	podman_args+=(
@@ -49,7 +52,11 @@ if [[ -d "$WORKSPACE_PATH" ]]; then
 	)
 fi
 
-if [[ -S "$PODMAN_SOCK" ]]; then
+if [[ "${AEGIS_DEV_PODMAN_SOCKET:-0}" == "1" ]]; then
+	if [[ ! -S "$PODMAN_SOCK" ]]; then
+		echo "requested Podman socket is unavailable: $PODMAN_SOCK" >&2
+		exit 1
+	fi
 	podman_args+=(
 		-v "${PODMAN_SOCK}:/run/user/${UID_VAL}/podman/podman.sock"
 		-v "${PODMAN_SOCK}:/var/run/docker.sock"

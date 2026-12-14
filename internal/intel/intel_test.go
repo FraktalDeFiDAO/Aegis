@@ -3,6 +3,7 @@ package intel
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -32,7 +33,9 @@ func TestIsMalicious(t *testing.T) {
 func TestFetchUpdatesAndIsMalicious(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"urls":["http://malicious.test/path"]}`))
+		if _, err := w.Write([]byte(`{"urls":["http://malicious.test/path"]}`)); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer server.Close()
 
@@ -54,7 +57,9 @@ func TestFetchUpdatesAndIsMalicious(t *testing.T) {
 
 func TestFetchUpdatesInvalidJSON(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("{invalid json"))
+		if _, err := w.Write([]byte("{invalid json")); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer server.Close()
 
@@ -63,5 +68,34 @@ func TestFetchUpdatesInvalidJSON(t *testing.T) {
 
 	if err := manager.FetchUpdates(); err == nil {
 		t.Error("Expected error when decoding invalid JSON, got nil")
+	}
+}
+
+func TestFeedFailuresDoNotPoisonCache(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"non-success", http.StatusBadGateway, `{"urls":["bad"]}`},
+		{"trailing-data", http.StatusOK, `{"urls":["bad"]} {}`},
+		{"oversized", http.StatusOK, strings.Repeat(" ", 8*1024*1024+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			manager := NewIntelManager()
+			manager.feeds = []ThreatFeed{{Name: "fixture", URL: server.URL}}
+			manager.cache.Store("fixture", []string{"previous"})
+			if err := manager.FetchUpdates(); err == nil {
+				t.Fatal("invalid feed accepted")
+			}
+			if manager.IsMalicious("bad") || !manager.IsMalicious("previous") {
+				t.Fatal("failed update changed prior cache")
+			}
+		})
 	}
 }

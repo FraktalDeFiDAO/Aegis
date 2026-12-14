@@ -6,7 +6,7 @@
 
 ## 0. Document Conventions
 
-- **All functionality written in Go** (`go 1.25`). The implementation
+- **All functionality written in Go** (`go 1.26.12`). The implementation
   language is Go; no Rust, no FFI, no language bridges.
 - **Native or prebuilt — both valid, decision recorded inline.** Every
   component in §2 is tagged `[LIB: <name>]` (uses a Go library from
@@ -28,9 +28,20 @@
 - Quality gates in §10 are **non-negotiable**. They run in CI and
   locally via `scripts/go-run.sh` on the Podman overlay-driver host.
 
+## Current conformance (2026-11-27)
+
+The requirements below remain acceptance criteria, not a claim that every gate
+currently passes. See [the plan-conformance matrix](plans/2026-11-27-plan-conformance.md).
+Baseline internal statement coverage is 44.4%; branch coverage is unmeasured.
+Go workflow crawl/inject/extract integrations are unsupported and fail explicitly.
+Service scanning is detection-only: Redis must not execute Lua shell probes.
+CIDR enumeration is capped at 256 targets; service scans return typed findings or
+an explicit per-target `ScanFailure`. Full-page connector screenshots use the
+full-page command; invalid encoded image data is an error.
+
 ## 1. Architecture
 
-- **Language:** Go 1.25+
+- **Language:** Go 1.26.12+
 - **Module path:** `github.com/coppertone/bug-hunter/app/aegis`
 - **Browser Core:** `go-rod/rod` (DevTools Protocol) for headless automation
 - **Concurrency:** Worker pool with bounded goroutines; `context.Context`
@@ -321,7 +332,7 @@ localhost:5000 (local Podman registry).
 # Run via scripts/go-run.sh (host has no Go install)
 podman run --rm --userns keep-id -v "$(pwd):/workspace" -w /workspace \
   -e GOCACHE=/workspace/.cache/go-build -e GOMODCACHE=/workspace/.cache/gomod \
-  docker.io/library/golang:1.25-bookworm bash -c "
+  docker.io/library/golang:1.26.12-bookworm bash -c "
     gofmt -l cmd internal
     go vet ./...
     go build ./...

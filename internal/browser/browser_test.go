@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -153,5 +155,62 @@ func TestWaitAndExecuteActionNonBrowserBranches(t *testing.T) {
 	res = a.executeAction(ctx, Action{Type: ActionType("unknown")}, 2)
 	if res.Status != "failure" {
 		t.Fatalf("expected failure for unknown action, got %+v", res)
+	}
+}
+
+func TestInjectorConsoleHistoryConcurrentAndBounded(t *testing.T) {
+	i := &Injector{}
+	var wg sync.WaitGroup
+	for n := 0; n < 8; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 300; j++ {
+				i.recordConsoleError(strings.Repeat("x", 5000))
+				_ = i.CaptureConsoleErrors()
+			}
+		}()
+	}
+	wg.Wait()
+	got := i.CaptureConsoleErrors()
+	if len(got) != 256 || len(got[0]) != 4096 {
+		t.Fatalf("unbounded history: %d entries", len(got))
+	}
+	got[0] = "mutated"
+	if i.CaptureConsoleErrors()[0] == "mutated" {
+		t.Fatal("snapshot aliases internal state")
+	}
+	i.ClearConsoleErrors()
+	if len(i.CaptureConsoleErrors()) != 0 {
+		t.Fatal("history not cleared")
+	}
+}
+
+func TestInjectorEmptyKey(t *testing.T) {
+	if err := (&Injector{}).TriggerKeyboardEvent(nil, "keydown", ""); err == nil {
+		t.Fatal("expected validation error")
+	}
+}
+
+func TestAutomatorCancelledRunDoesNotLaunchBrowser(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	a := NewAutomator()
+	result, err := a.Run(ctx, &Script{Name: "cancelled"})
+	if err != context.Canceled || result == nil || result.Status != "cancelled" || a.browser != nil {
+		t.Fatalf("unexpected cancelled result: %+v, %v", result, err)
+	}
+}
+
+func TestAutomatorRejectsInvalidDurationsBeforeLaunch(t *testing.T) {
+	for _, settings := range []ScriptSettings{{Timeout: "bad"}, {Timeout: "0s"}, {SlowMotion: "-1s"}} {
+		a := NewAutomator()
+		result, err := a.Run(context.Background(), &Script{Settings: settings})
+		if err == nil || result == nil || result.Status != "failure" || a.browser != nil {
+			t.Fatalf("invalid script accepted: %+v, %v", result, err)
+		}
+	}
+	if _, err := NewAutomator().Run(context.Background(), nil); err == nil {
+		t.Fatal("nil script accepted")
 	}
 }

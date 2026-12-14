@@ -23,7 +23,9 @@ func TestConnectRejectsFailedAuthentication(t *testing.T) {
 	url := "ws://" + addr + "/ws?client=aegis"
 	conn, err := Connect(url)
 	if err == nil {
-		conn.Close()
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
 		t.Fatal("connector accepted a failed hello authentication response")
 	}
 	authenticated, err := Connect(url, WithToken("test-token"))
@@ -58,7 +60,11 @@ func TestReconnectRefreshesRotatedDiscoveryCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if err := first.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +72,11 @@ func TestReconnectRefreshesRotatedDiscoveryCredential(t *testing.T) {
 	if _, err := second.StartNonBlocking(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	defer second.Stop()
+	defer func() {
+		if err := second.Stop(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
@@ -101,7 +111,11 @@ func TestReconnectWithoutDiscoveryCredentialKeepsBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if err := first.Stop(); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +123,11 @@ func TestReconnectWithoutDiscoveryCredentialKeepsBridge(t *testing.T) {
 	if _, err := second.StartNonBlocking(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	defer second.Stop()
+	defer func() {
+		if err := second.Stop(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {

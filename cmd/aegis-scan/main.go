@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"html"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -164,6 +166,11 @@ func main() {
 		return
 	}
 
+	if err := os.MkdirAll(config.OutputDir, 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "Cannot create output directory: %v\n", err)
+		os.Exit(1)
+	}
+
 	// Run scan
 	startTime := time.Now()
 	report := runCompleteScan(ctx, config)
@@ -259,7 +266,10 @@ func runWorkflow(ctx context.Context, config ScanConfig) {
 
 	// Save results if output directory specified
 	if config.OutputDir != "" {
-		os.MkdirAll(config.OutputDir, 0755)
+		if err := os.MkdirAll(config.OutputDir, 0o700); err != nil {
+			fmt.Fprintf(os.Stderr, "Cannot create output directory: %v\n", err)
+			os.Exit(1)
+		}
 		resultPath := filepath.Join(config.OutputDir, "workflow-result.json")
 		if err := runner.SaveResult(result, resultPath); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to save result: %v\n", err)
@@ -363,7 +373,10 @@ func runBrowserScript(ctx context.Context, config ScanConfig) {
 
 	// Save results if output directory specified
 	if config.OutputDir != "" {
-		os.MkdirAll(config.OutputDir, 0755)
+		if err := os.MkdirAll(config.OutputDir, 0o700); err != nil {
+			fmt.Fprintf(os.Stderr, "Cannot create output directory: %v\n", err)
+			os.Exit(1)
+		}
 		resultPath := filepath.Join(config.OutputDir, "script-result.json")
 		if err := browser.SaveScriptResult(result, resultPath); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to save result: %v\n", err)
@@ -495,9 +508,6 @@ func runCompleteScan(ctx context.Context, config ScanConfig) CompleteReport {
 			Ports: config.Ports,
 		},
 	}
-
-	// Create output directory
-	os.MkdirAll(config.OutputDir, 0755)
 
 	fmt.Printf("[*] Target: %s\n", config.Target)
 	fmt.Printf("[*] Host: %s\n", config.Host)
@@ -1045,51 +1055,36 @@ func printSummary(summary Summary) {
 }
 
 func outputResults(report CompleteReport, config ScanConfig) error {
-	// Create output directory if it doesn't exist
-	if _, err := os.Stat(config.OutputDir); os.IsNotExist(err) {
-		if err := os.MkdirAll(config.OutputDir, 0755); err != nil {
-			// If it still fails, try to use current directory as fallback
-			fmt.Printf("[!] Warning: Failed to create output directory %s: %v. Using current directory.\n", config.OutputDir, err)
-			config.OutputDir = "."
-		}
+	if err := os.MkdirAll(config.OutputDir, 0o700); err != nil {
+		return fmt.Errorf("create report directory: %w", err)
 	}
 
-	// Final check - ensure we can write to whatever OutputDir is now
-	testFile := filepath.Join(config.OutputDir, ".write_test")
-	if err := os.WriteFile(testFile, []byte("test"), 0644); err != nil {
-		fmt.Printf("[!] Warning: Cannot write to %s: %v. Falling back to /tmp.\n", config.OutputDir, err)
-		config.OutputDir = os.TempDir()
-	} else {
-		os.Remove(testFile)
-	}
-
-	// Generate filename
-	timestamp := time.Now().Format("20060102-150405")
-	filename := fmt.Sprintf("aegis-scan-%s-%s", strings.Replace(config.Host, ".", "-", -1), timestamp)
+	timestamp := time.Now().UTC().Format("20060102-150405.000000000")
+	filename := "aegis-scan-" + validator.SanitizeFilename(config.Host) + "-" + timestamp
 
 	// JSON output
-	jsonPath := fmt.Sprintf("%s/%s.json", config.OutputDir, filename)
+	jsonPath := filepath.Join(config.OutputDir, filename+".json")
 	jsonData, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(jsonPath, jsonData, 0644); err != nil {
+	if err := validator.WriteArtifact(config.OutputDir, jsonPath, bytes.NewReader(jsonData), 32*1024*1024); err != nil {
 		return err
 	}
 	fmt.Printf("\n[+] JSON Report: %s\n", jsonPath)
 
 	// HTML Report
-	htmlPath := fmt.Sprintf("%s/%s.html", config.OutputDir, filename)
+	htmlPath := filepath.Join(config.OutputDir, filename+".html")
 	htmlReport := generateHTMLReport(report)
-	if err := os.WriteFile(htmlPath, []byte(htmlReport), 0644); err != nil {
+	if err := validator.WriteArtifact(config.OutputDir, htmlPath, strings.NewReader(htmlReport), 32*1024*1024); err != nil {
 		return err
 	}
 	fmt.Printf("[+] HTML Report: %s\n", htmlPath)
 
 	// Markdown Summary
-	mdPath := fmt.Sprintf("%s/%s.md", config.OutputDir, filename)
+	mdPath := filepath.Join(config.OutputDir, filename+".md")
 	mdReport := generateMarkdownReport(report)
-	if err := os.WriteFile(mdPath, []byte(mdReport), 0644); err != nil {
+	if err := validator.WriteArtifact(config.OutputDir, mdPath, strings.NewReader(mdReport), 32*1024*1024); err != nil {
 		return err
 	}
 	fmt.Printf("[+] Markdown Report: %s\n", mdPath)
@@ -1098,7 +1093,7 @@ func outputResults(report CompleteReport, config ScanConfig) error {
 }
 
 func generateHTMLReport(report CompleteReport) string {
-	html := fmt.Sprintf(`<!DOCTYPE html>
+	rendered := fmt.Sprintf(`<!DOCTYPE html>
 <html>
 <head>
     <title>Aegis Scan Report - %s</title>
@@ -1193,9 +1188,9 @@ func generateHTMLReport(report CompleteReport) string {
     </div>
 </body>
 </html>`,
-		report.Target.URL,
-		report.Target.URL,
-		report.Target.Host,
+		html.EscapeString(report.Target.URL),
+		html.EscapeString(report.Target.URL),
+		html.EscapeString(report.Target.Host),
 		report.ScanInfo.StartedAt.Format("2006-01-02 15:04:05"),
 		report.ScanInfo.Duration,
 		report.Summary.TotalXSS,
@@ -1208,10 +1203,10 @@ func generateHTMLReport(report CompleteReport) string {
 		report.Summary.SeverityCounts.High,
 		report.Summary.SeverityCounts.Medium,
 		report.Summary.SeverityCounts.Low,
-		report.ScanInfo.ScannerVersion,
+		html.EscapeString(report.ScanInfo.ScannerVersion),
 	)
 
-	return html
+	return rendered
 }
 
 func generateMarkdownReport(report CompleteReport) string {

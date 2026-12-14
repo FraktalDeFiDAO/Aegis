@@ -34,6 +34,12 @@ the credential. See verification-2026-11-26.md for the executed tests.
   SHA256SUMS; the manual matrix workflow packages without publishing.
 - CI now includes full-repo race tests and the isolated Chromium approval suite.
 
+## Feature/spec acceptance
+
+The [plan conformance matrix](../plans/2026-11-27-plan-conformance.md) records
+remaining connector/core gaps and quality gates. Packaging/security verification
+does not establish full plan completion.
+
 ## Required before public submission
 
 - Confirm the publisher's legal identity, store account verification, support
@@ -122,3 +128,61 @@ References checked 2026-11-26:
 - https://developer.chrome.com/docs/webstore/cws-dashboard-listing
 - https://developer.chrome.com/docs/webstore/cws-dashboard-privacy
 - https://developer.chrome.com/docs/webstore/cws-dashboard-test-instructions
+
+## Automated manual-acceptance rehearsal (2026-12-14)
+
+The reusable CI workflow builds local-only packages on Linux, macOS and
+Windows, verifies the complete SHA-256 inventory and both extension archives,
+checks listing/permission documentation and screenshot dimensions, runs the
+installer with a synthetic extension ID in dry-run mode, and exercises the
+packaged native host over real stdio with a temporary local bridge. It tests
+health, unauthorized/authenticated diagnostics and owned shutdown. It uploads
+a JSON report, not a public release. The genuine Chromium fixture tests remain
+a separate gate; they intentionally omit nativeMessaging.
+
+No test uses the publisher account, installs a store extension, writes actual
+browser registration, verifies Windows ACLs, or performs legal/visual review.
+Firefox archive checks do not establish live Firefox behavior. All such gates
+remain explicitly unverified in the rehearsal report. No store submission,
+public tag, branch protection change or release is performed.
+
+Local reproduction:
+
+```sh
+python3 scripts/build-release.py --output dist/rehearsal-package
+python3 scripts/rehearse-release.py --release-root dist/rehearsal-package --report dist/rehearsal-report.json
+```
+
+### Real native-messaging browser acceptance
+
+A second Linux Chromium integration run loads the unchanged packaged Chrome
+extension, discovers its actual unpacked ID, registers the real native host
+through the installer in an isolated home/config/profile, and waits for the
+extension to start and authenticate to its own bridge without injected tokens
+or a manually started server. It checks default manual policy, popup denial,
+one-time form approval, readback, disconnect and owned discovery cleanup.
+The existing broader fixture test remains unchanged. This is real local
+native-messaging acceptance, not a store-installed extension or Windows/macOS
+browser registration test. Both tests use only local fixture pages.
+
+```sh
+bash scripts/package-extension.sh
+go build -o aegis ./cmd/aegis
+go build -o aegis-native-host ./cmd/aegis-native-host
+AEGIS_TEST_NATIVE_HOST=./aegis-native-host AEGIS_TEST_CHROMIUM=/usr/bin/chromium \
+  node scripts/test-browser-connector.cjs ./aegis
+```
+
+### Linux-first release scope (2026-12-14)
+
+The initial supported release is Linux. CI and release-candidate packaging
+target Linux; Windows/macOS code is retained as experimental and their
+acceptance is deferred, not certified. The Linux source, dependency,
+container, coverage and browser gates are unchanged. Chrome/Chromium/Brave
+must be assessed separately; Firefox remains experimental until live tests
+pass. Store publication and legal/publisher review are separate requirements.
+
+The native browser acceptance test explicitly approves DOM inspection using
+the actual popup under the default manual policy. It verifies a denied fill
+does not change the page, then approves a fixture-only fill and readback.
+It also tests UI disconnect/reconnect with a rotated native-host credential.

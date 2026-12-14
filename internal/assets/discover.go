@@ -4,7 +4,6 @@ package assets
 import (
 	"crypto/tls"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -77,7 +76,7 @@ func NewDiscoverer(opts ...DiscovererOption) (*Discoverer, error) {
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{},
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 			},
 		},
 	}
@@ -88,6 +87,7 @@ func NewDiscoverer(opts ...DiscovererOption) (*Discoverer, error) {
 
 	d.httpClient.Timeout = d.timeout
 	d.httpClient.CheckRedirect = validator.RedirectPolicy(d.allowPrivateHosts)
+	d.httpClient.Transport.(*http.Transport).DialContext = validator.TargetDialContext(d.allowPrivateHosts)
 
 	return d, nil
 }
@@ -118,9 +118,12 @@ func (d *Discoverer) Discover(baseURL string) (*DiscoveryResult, error) {
 	if err != nil {
 		return result, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := validator.ReadBoundedBody(resp.Body)
+	if err != nil {
+		return result, err
+	}
 	content := string(body)
 
 	// Extract JavaScript
@@ -225,6 +228,9 @@ func contains(slice []string, item string) bool {
 
 // Close cleans up resources
 func (d *Discoverer) Close() error {
+	if d.httpClient != nil {
+		d.httpClient.CloseIdleConnections()
+	}
 	return nil
 }
 

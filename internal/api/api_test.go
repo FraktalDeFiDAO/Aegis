@@ -47,6 +47,7 @@ func TestCrawlEndpointMethod(t *testing.T) {
 }
 
 func TestCrawlEndpointValidRequest(t *testing.T) {
+	t.Setenv("AEGIS_API_DUMP_ROOT", t.TempDir())
 	s := NewServer()
 	done := make(chan struct{})
 	s.crawlRunner = func(crawler.Config, string) error {
@@ -305,7 +306,10 @@ func TestPrepareCrawlDumpDirPrunesOldest(t *testing.T) {
 	// Pre-create 5 old directories
 	oldNames := []string{"20260101_000000.000000000", "20260102_000000.000000000", "20260103_000000.000000000", "20260104_000000.000000000", "20260105_000000.000000000"}
 	for _, n := range oldNames {
-		if err := os.MkdirAll(filepath.Join(dir, n), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, n), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, n, dumpOwnershipMarker), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -344,5 +348,177 @@ func TestPrepareCrawlDumpDirRespectsRootOverride(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, subdir) {
 		t.Errorf("expected dump dir under %s, got %s", subdir, got)
+	}
+}
+
+func TestDumpRetentionPreservesUnrelatedAndActiveEntries(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AEGIS_API_DUMP_ROOT", root)
+	t.Setenv("AEGIS_API_DUMP_MAX_DIRS", "1")
+	if err := os.WriteFile(filepath.Join(root, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "unrelated"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	active, err := reserveCrawlDumpDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseCrawlDumpDir(active)
+	if _, err := prepareCrawlDumpDir(); err == nil {
+		t.Fatal("active dump was not protected")
+	}
+	for _, name := range []string{"keep.txt", "unrelated", filepath.Base(active)} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCrawlRejectsUnsafeOptionsAndOversizedRequests(t *testing.T) {
+	s := NewServer()
+	for _, body := range []string{
+		`{"Target":"http://127.0.0.1","AllowPrivateHosts":true}`,
+		`{"Target":"https://example.com","ConnectorMode":true}`,
+		`{"Target":"https://example.com","MaxPages":101}`,
+		`{"Target":"https://example.com","Unknown":true}`,
+		`{"Target":"https://example.com"} {}`,
+		`{"Target":"` + strings.Repeat("x", 65*1024) + `"}`,
+	} {
+		rr := httptest.NewRecorder()
+		s.handleCrawl(rr, httptest.NewRequest(http.MethodPost, "/crawl", strings.NewReader(body)))
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("unsafe request returned %d", rr.Code)
+		}
+	}
+}
+
+func TestAPIRejectsNonLoopbackBind(t *testing.T) {
+	s := NewServer()
+	s.token = "test"
+	if err := s.Start("0.0.0.0:0"); err == nil {
+		t.Fatal("accepted non-loopback bind")
+	}
+}
+
+func TestCrawlAdmissionLimitsConcurrentJobs(t *testing.T) {
+	t.Setenv("AEGIS_API_DUMP_ROOT", t.TempDir())
+	s := NewServer()
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	s.crawlRunner = func(crawler.Config, string) error {
+		started <- struct{}{}
+		<-release
+		return nil
+	}
+	t.Cleanup(func() {
+		close(release)
+		deadline := time.Now().Add(2 * time.Second)
+		for len(s.crawlSlots) != 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if len(s.crawlSlots) != 0 {
+			t.Error("crawl jobs did not release admission slots")
+		}
+	})
+	for n := 0; n < 3; n++ {
+		rr := httptest.NewRecorder()
+		s.handleCrawl(rr, httptest.NewRequest(http.MethodPost, "/crawl", strings.NewReader(`{"Target":"https://1.1.1.1"}`)))
+		want := http.StatusAccepted
+		if n == 2 {
+			want = http.StatusTooManyRequests
+		}
+		if rr.Code != want {
+			t.Fatalf("request %d: got %d, want %d", n, rr.Code, want)
+		}
+	}
+	for n := 0; n < 2; n++ {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("accepted job did not start")
+		}
+	}
+}
+
+func TestRateLimitExistingBucketAtCapacity(t *testing.T) {
+	s := newTestServer(60, 1)
+	s.maxBuckets = 1
+	if !s.allowRequest("127.0.0.1:1000") {
+		t.Fatal("first request denied")
+	}
+	if s.allowRequest("127.0.0.1:1001") {
+		t.Fatal("existing client regained a burst at capacity")
+	}
+	if s.allowRequest("[::ffff:127.0.0.1]:1002") {
+		t.Fatal("IPv4-mapped address regained a burst")
+	}
+	if len(s.rateBuckets) != 1 {
+		t.Fatal("unexpected bucket count")
+	}
+}
+
+func TestInvalidCrawlReleasesAdmissionSlot(t *testing.T) {
+	s := NewServer()
+	for n := 0; n < 3; n++ {
+		rr := httptest.NewRecorder()
+		s.handleCrawl(rr, httptest.NewRequest(http.MethodPost, "/crawl", strings.NewReader(`{"Target":"http://127.0.0.1"}`)))
+		if rr.Code != http.StatusBadRequest || len(s.crawlSlots) != 0 {
+			t.Fatalf("validation leaked admission: %d, %d", rr.Code, len(s.crawlSlots))
+		}
+	}
+}
+
+func TestCrawlFailsClosedWithoutIsolatedRunner(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AEGIS_API_DUMP_ROOT", root)
+	s := NewServer()
+	rr := httptest.NewRecorder()
+	s.handleCrawl(rr, httptest.NewRequest(http.MethodPost, "/crawl", strings.NewReader(`{"Target":"https://1.1.1.1"}`)))
+	if rr.Code != http.StatusServiceUnavailable || len(s.crawlSlots) != 0 {
+		t.Fatalf("unsafe runner admitted: %d, slots=%d", rr.Code, len(s.crawlSlots))
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("rejected request allocated artifacts: %v, %v", entries, err)
+	}
+}
+
+func TestHealthRejectsOtherMethods(t *testing.T) {
+	s := NewServer()
+	rr := httptest.NewRecorder()
+	s.handleHealth(rr, httptest.NewRequest(http.MethodPost, "/health", nil))
+	if rr.Code != http.StatusMethodNotAllowed || rr.Header().Get("Allow") != http.MethodGet {
+		t.Fatal("invalid health method accepted")
+	}
+}
+
+func TestRetentionRequiresOwnershipMarker(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AEGIS_API_DUMP_ROOT", root)
+	t.Setenv("AEGIS_API_DUMP_MAX_DIRS", "1")
+	unowned := filepath.Join(root, "20200101_000000.000000000")
+	if err := os.Mkdir(unowned, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unowned, "preserve"), []byte("important"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := prepareCrawlDumpDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(first, dumpOwnershipMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareCrawlDumpDir(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatal("owned old dump was not pruned")
+	}
+	if _, err := os.Stat(filepath.Join(unowned, "preserve")); err != nil {
+		t.Fatal("unowned timestamped directory was removed")
 	}
 }

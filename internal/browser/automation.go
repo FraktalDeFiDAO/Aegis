@@ -4,6 +4,7 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -338,18 +339,35 @@ func LoadScript(path string) (*Script, error) {
 }
 
 // Run executes a browser automation script
-func (a *Automator) Run(ctx context.Context, script *Script) (*ScriptResult, error) {
+func (a *Automator) Run(ctx context.Context, script *Script) (result *ScriptResult, runErr error) {
+	if script == nil {
+		return nil, fmt.Errorf("script required")
+	}
 	a.script = script
 	startTime := time.Now()
 
-	result := &ScriptResult{
+	result = &ScriptResult{
 		ScriptName: script.Name,
 		StartTime:  startTime,
 		Variables:  make(map[string]string),
 		Extracted:  make(map[string]interface{}),
 	}
 
-	// Apply script settings
+	defer func() {
+		result.EndTime = time.Now()
+		result.Duration = result.EndTime.Sub(startTime)
+	}()
+	if err := ctx.Err(); err != nil {
+		result.Status = "cancelled"
+		result.Errors = append(result.Errors, err.Error())
+		return result, err
+	}
+	// Apply script settings only after validating duration values.
+	if err := validateScriptDurations(script.Settings); err != nil {
+		result.Status = "failure"
+		result.Errors = append(result.Errors, err.Error())
+		return result, err
+	}
 	a.applySettings(script.Settings)
 
 	// Initialize variables
@@ -363,7 +381,15 @@ func (a *Automator) Run(ctx context.Context, script *Script) (*ScriptResult, err
 		result.Errors = append(result.Errors, err.Error())
 		return result, err
 	}
-	defer a.Close()
+	defer func() {
+		if err := a.Close(); err != nil {
+			result.Errors = append(result.Errors, err.Error())
+			if result.Status == "success" {
+				result.Status = "failure"
+			}
+			runErr = errors.Join(runErr, err)
+		}
+	}()
 
 	if a.verbose {
 		fmt.Printf("\n=== Running Script: %s ===\n\n", script.Name)
@@ -372,20 +398,31 @@ func (a *Automator) Run(ctx context.Context, script *Script) (*ScriptResult, err
 	// Execute actions
 	result.Status = "success"
 	for i, action := range script.Actions {
-		select {
-		case <-ctx.Done():
+		if err := ctx.Err(); err != nil {
 			result.Status = "cancelled"
-			result.Errors = append(result.Errors, "script cancelled")
+			result.Errors = append(result.Errors, err.Error())
 			break
-		default:
 		}
 
 		if a.slowMotion > 0 {
-			time.Sleep(a.slowMotion)
+			select {
+			case <-ctx.Done():
+				result.Status = "cancelled"
+				result.Errors = append(result.Errors, ctx.Err().Error())
+			case <-time.After(a.slowMotion):
+			}
+			if result.Status == "cancelled" {
+				break
+			}
 		}
 
 		actionResult := a.executeAction(ctx, action, i)
 		result.Actions = append(result.Actions, actionResult)
+		if err := ctx.Err(); err != nil {
+			result.Status = "cancelled"
+			result.Errors = append(result.Errors, err.Error())
+			break
+		}
 
 		if actionResult.Status == "failure" && !action.Optional {
 			result.Status = "failure"
@@ -412,7 +449,26 @@ func (a *Automator) Run(ctx context.Context, script *Script) (*ScriptResult, err
 			script.Name, result.Status, result.Duration)
 	}
 
+	if result.Status == "cancelled" {
+		return result, ctx.Err()
+	}
 	return result, nil
+}
+
+func validateScriptDurations(settings ScriptSettings) error {
+	if settings.Timeout != "" {
+		d, err := time.ParseDuration(settings.Timeout)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("invalid script timeout")
+		}
+	}
+	if settings.SlowMotion != "" {
+		d, err := time.ParseDuration(settings.SlowMotion)
+		if err != nil || d < 0 {
+			return fmt.Errorf("invalid script slow motion delay")
+		}
+	}
+	return nil
 }
 
 func (a *Automator) applySettings(settings ScriptSettings) {
@@ -478,13 +534,18 @@ func (a *Automator) launchBrowser() error {
 
 // Close cleans up browser resources
 func (a *Automator) Close() error {
+	var err error
 	if a.page != nil {
-		a.page.Close()
+		err = a.page.Close()
+		a.page = nil
 	}
 	if a.browser != nil {
-		return a.browser.Close()
+		err = errors.Join(err, a.browser.Close())
+		a.browser = nil
 	}
-	return nil
+	a.tabs = make(map[string]*rod.Page)
+	a.tabOrder = nil
+	return err
 }
 
 func (a *Automator) executeAction(ctx context.Context, action Action, index int) ActionResult {
@@ -921,7 +982,9 @@ func (a *Automator) screenshot(ctx context.Context, action Action) (string, erro
 	}
 
 	// Ensure directory exists
-	os.MkdirAll(filepath.Dir(path), 0755)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return "", err
+	}
 
 	var data []byte
 	var err error

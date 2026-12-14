@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -54,8 +55,10 @@ func connectServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer srv.Stop()
-			fmt.Fprintf(cmd.OutOrStdout(), "Aegis bridge listening on %s\nThe native host discovers authentication automatically. For manual extension setup, use the token in %s (keep it private). Press Ctrl+C to stop.\n", addr, defaultRuntimeStatePath())
+			defer func() { _ = srv.Stop() }()
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Aegis bridge listening on %s\nThe native host discovers authentication automatically. For manual extension setup, use the token in %s (keep it private). Press Ctrl+C to stop.\n", addr, defaultRuntimeStatePath()); err != nil {
+				return err
+			}
 			<-ctx.Done()
 			return nil
 		},
@@ -70,43 +73,38 @@ func connectInfoCmd() *cobra.Command {
 		Use:   "info",
 		Short: "Show bridge /info diagnostics (localhost, no connector session required)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			statePath := defaultRuntimeStatePath()
-			token := ""
-			if b, err := os.ReadFile(statePath); err == nil {
-				var st runtimeState
-				if json.Unmarshal(b, &st) == nil && st.Addr != "" {
-					discovered := "http://" + st.Addr
-					if bridge == "" {
-						bridge = discovered
-						token = st.Token
-					} else if bridge == discovered {
-						token = st.Token
-					}
-				}
+			state, err := readPrivateRuntimeState(defaultRuntimeStatePath())
+			if err != nil {
+				return fmt.Errorf("no private bridge discovery state: %w", err)
 			}
+			discovered := "http://" + state.Addr
 			if bridge == "" {
-				bridge = "http://127.0.0.1:9876"
+				bridge = discovered
 			}
-			if token == "" {
-				return fmt.Errorf("no matching private discovery credential for %s", bridge)
+			if err := validateBridgeHTTPURL(bridge); err != nil {
+				return err
 			}
+			if bridge != discovered || state.Token == "" {
+				return fmt.Errorf("no matching private discovery credential")
+			}
+			token := state.Token
 			req, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, bridge+"/info", nil)
 			if err != nil {
 				return err
 			}
 			req.Header.Set("Authorization", "Bearer "+token)
-			client := &http.Client{Timeout: 2 * time.Second}
+			client := localBridgeHTTPClient()
+			defer client.CloseIdleConnections()
 			resp, err := client.Do(req)
 			if err != nil {
-				fmt.Printf("info: unreachable (%v)\n", err)
-				return nil
+				return fmt.Errorf("bridge info unavailable: %w", err)
 			}
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("info: bridge returned %s", resp.Status)
 			}
 			var info map[string]interface{}
-			if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&info); err != nil {
 				return fmt.Errorf("decode info: %w", err)
 			}
 			b, _ := json.MarshalIndent(info, "", "  ")
@@ -316,33 +314,37 @@ func connectStatusCmd() *cobra.Command {
 		Short: "Show bridge runtime state and health (localhost)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			statePath := defaultRuntimeStatePath()
-			if b, err := os.ReadFile(statePath); err == nil {
-				var st runtimeState
-				if json.Unmarshal(b, &st) == nil {
-					fmt.Printf("runtime_state_path: %s\n", statePath)
-					fmt.Printf("addr: %s\n", st.Addr)
-					fmt.Printf("protocol_version: %d\n", st.Version)
-					fmt.Printf("updated_at: %s\n", st.UpdatedAt.Format(time.RFC3339))
-					if bridge == "" && st.Addr != "" {
-						bridge = "http://" + st.Addr
-					}
+			if st, err := readPrivateRuntimeState(statePath); err == nil {
+				fmt.Printf("runtime_state_path: %s\n", statePath)
+				fmt.Printf("addr: %s\n", st.Addr)
+				fmt.Printf("protocol_version: %d\n", st.Version)
+				fmt.Printf("updated_at: %s\n", st.UpdatedAt.Format(time.RFC3339))
+				if bridge == "" {
+					bridge = "http://" + st.Addr
 				}
-			} else {
-				fmt.Printf("runtime_state_path: %s (not found)\n", statePath)
 			}
 			if bridge == "" {
 				bridge = "http://127.0.0.1:9876"
 			}
-			client := &http.Client{Timeout: 2 * time.Second}
-			resp, err := client.Get(bridge + "/health")
-			if err != nil {
-				fmt.Printf("health: unreachable (%v)\n", err)
-				fmt.Println("status: bridge not running or not reachable")
-				return nil
+			if err := validateBridgeHTTPURL(bridge); err != nil {
+				return err
 			}
-			defer resp.Body.Close()
+			client := localBridgeHTTPClient()
+			defer client.CloseIdleConnections()
+			req, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, bridge+"/health", nil)
+			if err != nil {
+				return err
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				return fmt.Errorf("bridge health unavailable: %w", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusOK {
+				return fmt.Errorf("bridge health returned %s", resp.Status)
+			}
 			var health map[string]interface{}
-			if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&health); err != nil {
 				return fmt.Errorf("decode health: %w", err)
 			}
 			fmt.Printf("health: ok (status=%v extensionConnected=%v pendingCommands=%v)\n", health["status"], health["extensionConnected"], health["pendingCommands"])
@@ -368,29 +370,72 @@ func defaultRuntimeStatePath() string {
 // is advisory and must never redirect a local connector to a remote machine.
 func discoveredBridge() (string, string) {
 	const fallback = "ws://127.0.0.1:9876/ws?client=aegis"
-	path := defaultRuntimeStatePath()
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return fallback, ""
-	}
-	b, err := os.ReadFile(path)
+	state, err := readPrivateRuntimeState(defaultRuntimeStatePath())
 	if err != nil {
 		return fallback, ""
 	}
-	var state runtimeState
-	if json.Unmarshal(b, &state) != nil {
-		return fallback, ""
+	return "ws://" + state.Addr + "/ws?client=aegis", state.Token
+}
+
+func validateBridgeHTTPURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("bridge URL must be a plain loopback HTTP origin")
 	}
-	host, port, err := net.SplitHostPort(state.Addr)
-	if err != nil {
-		return fallback, ""
-	}
+	host, port, err := net.SplitHostPort(u.Host)
 	ip := net.ParseIP(host)
-	n, err := strconv.Atoi(port)
-	if ip == nil || !ip.IsLoopback() || err != nil || n < 1 || n > 65535 {
-		return fallback, ""
+	n, portErr := strconv.Atoi(port)
+	if err != nil || ip == nil || !ip.IsLoopback() || portErr != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("bridge origin must use a loopback IP and valid port")
 	}
-	return "ws://" + net.JoinHostPort(host, port) + "/ws?client=aegis", state.Token
+	return nil
+}
+
+func localBridgeHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout:   2 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func readPrivateRuntimeState(path string) (runtimeState, error) {
+	var state runtimeState
+	if path == "" {
+		return state, fmt.Errorf("runtime state path unavailable")
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return state, err
+	}
+	defer func() { _ = root.Close() }()
+	name := filepath.Base(path)
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() > 64*1024 {
+		return state, fmt.Errorf("runtime state must be a private regular file")
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return state, err
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) || opened.Mode().Perm()&0o077 != 0 {
+		return state, fmt.Errorf("runtime state changed while opening")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 64*1024+1))
+	if err != nil || len(b) > 64*1024 {
+		return state, fmt.Errorf("invalid runtime state size")
+	}
+	if err := json.Unmarshal(b, &state); err != nil {
+		return state, err
+	}
+	if err := validateBridgeHTTPURL("http://" + state.Addr); err != nil {
+		return state, err
+	}
+	return state, nil
 }
 
 func discoveredBridgeURL() string {

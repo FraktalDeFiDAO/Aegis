@@ -56,7 +56,20 @@ func writeMessage(w io.Writer, value any) error {
 	if err != nil {
 		return err
 	}
-	if err := binary.Write(w, binary.NativeEndian, uint32(len(b))); err != nil {
+	if len(b) == 0 || len(b) > maxMessage {
+		return fmt.Errorf("invalid native message size: %d", len(b))
+	}
+	// The preceding maxMessage check guarantees that the length fits uint32.
+	// Use a fixed-width checked parse so the bound also remains explicit to
+	// static analysis, rather than relying on a narrowing integer conversion.
+	size, err := strconv.ParseUint(strconv.Itoa(len(b)), 10, 32)
+	if err != nil {
+		return err
+	}
+	if size > 1<<32-1 {
+		return fmt.Errorf("native frame length out of range")
+	}
+	if err := binary.Write(w, binary.NativeEndian, uint32(size)); err != nil {
 		return err
 	}
 	_, err = io.Copy(w, bytes.NewReader(b))
@@ -181,13 +194,28 @@ func readRuntimeState() (bridge.RuntimeState, error) {
 	if path == "" {
 		return state, fmt.Errorf("existing bridge has no readable authentication state")
 	}
-	info, err := os.Stat(path)
+	// Open through a confined directory and reject links before reading.
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return state, err
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Lstat("runtime.json")
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
 		return state, fmt.Errorf("existing bridge authentication state is missing or not private; restart the bridge")
 	}
-	data, err := os.ReadFile(path)
+	file, err := root.Open("runtime.json")
 	if err != nil {
-		return state, fmt.Errorf("read bridge authentication state: %w", err)
+		return state, err
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) || opened.Size() > maxMessage {
+		return state, fmt.Errorf("invalid bridge authentication state file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxMessage+1))
+	if err != nil || len(data) > maxMessage {
+		return state, fmt.Errorf("read bridge authentication state failed")
 	}
 	if err := json.Unmarshal(data, &state); err != nil || state.Token == "" {
 		return state, fmt.Errorf("existing bridge authentication state is invalid; restart the bridge")
@@ -223,7 +251,7 @@ func existingBridge(ctx context.Context, addr string) bool {
 	if err != nil {
 		return false
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	var info struct {
 		ProtocolVersion int  `json:"protocolVersion"`
 		PendingCommands *int `json:"pendingCommands"`

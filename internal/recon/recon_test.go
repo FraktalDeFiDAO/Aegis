@@ -45,14 +45,8 @@ func TestWeb3DetectNetwork(t *testing.T) {
 func TestWeb2DiscoverSubdomains(t *testing.T) {
 	m := NewWeb2Manager()
 	subs, err := m.DiscoverSubdomains("example.com")
-	if err != nil {
-		t.Fatalf("DiscoverSubdomains failed: %v", err)
-	}
-	if len(subs) != 3 {
-		t.Fatalf("Expected 3 subdomains, got %d", len(subs))
-	}
-	if subs[0] != "www.example.com" || subs[1] != "api.example.com" || subs[2] != "dev.example.com" {
-		t.Errorf("Unexpected subdomains: %v", subs)
+	if err == nil || len(subs) != 0 {
+		t.Fatalf("unsupported discovery fabricated results: %v, %v", subs, err)
 	}
 }
 

@@ -616,6 +616,7 @@ func secureTLSConfig(insecureSkipVerify bool) *tls.Config {
 	// Always verify certificates by default. InsecureSkipVerify must be
 	// explicitly enabled via configuration option and is not the default.
 	return &tls.Config{
+		MinVersion:         tls.VersionTLS12,
 		InsecureSkipVerify: insecureSkipVerify,
 	}
 }

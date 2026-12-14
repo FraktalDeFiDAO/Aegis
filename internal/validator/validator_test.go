@@ -34,7 +34,7 @@ func TestValidateTargetURL(t *testing.T) {
 		url     string
 		wantErr bool
 	}{
-		{"https://example.com", false},
+		{"https://1.1.1.1", false},
 		{"http://localhost:8080", true},
 		{"http://127.0.0.1", true},
 		{"http://10.0.0.1", true},
@@ -57,7 +57,7 @@ func TestValidateTargetHost(t *testing.T) {
 		host    string
 		wantErr bool
 	}{
-		{"example.com", false},
+		{"1.1.1.1", false},
 		{"localhost", true},
 		{"app.localhost", true},
 		{"127.0.0.1", true},
@@ -100,6 +100,19 @@ func TestSanitizeFilename(t *testing.T) {
 		got := SanitizeFilename(tt.input)
 		if got != tt.expected {
 			t.Errorf("SanitizeFilename(%s) = %s; want %s", tt.input, got, tt.expected)
+		}
+	}
+}
+
+func TestRejectAmbiguousAndSpecialPurposeTargets(t *testing.T) {
+	for _, raw := range []string{
+		"http://user:pass@example.com", "http://:80", "http://example.com:0",
+		"http://example.com:65536", "http://localhost.",
+		"http://100.64.0.1", "http://198.18.0.1", "http://240.0.0.1",
+		"http://[::ffff:127.0.0.1]", "http://[64:ff9b::7f00:1]",
+	} {
+		if err := ValidateTargetURL(raw); err == nil {
+			t.Errorf("accepted forbidden target %q", raw)
 		}
 	}
 }

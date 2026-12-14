@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [master, develop, 'release/**']
+  workflow_call:
   pull_request:
     branches: [master, develop, 'release/**']
 
@@ -21,9 +22,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: go build ./...
+      - name: Verify module integrity and lockfile
+        run: |
+          go mod download
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+      - run: go build -mod=readonly ./...
       - run: go test ./...
       - run: go test -race ./...
+      - name: Repeat connector terminal-response regression
+        run: go test -race -count=25 ./internal/connector -run TestScreenshotRoutesFullPageAndRejectsInvalidEncoding
       - run: go vet ./...
       - run: node --check extension/background.js
       - run: node --check extension/content.js
@@ -45,7 +53,138 @@ jobs:
       - run: node scripts/test-browser-connector.cjs ./aegis
         env:
           AEGIS_TEST_CHROMIUM: ${{ steps.browser.outputs.chrome-path }}
+      - name: Build actual native messaging companion
+        run: go build -mod=readonly -o aegis-native-host ./cmd/aegis-native-host
+      - name: Exercise unchanged packaged extension and native messaging
+        run: node scripts/test-browser-connector.cjs ./aegis
+        env:
+          AEGIS_TEST_CHROMIUM: ${{ steps.browser.outputs.chrome-path }}
+          AEGIS_TEST_NATIVE_HOST: ./aegis-native-host
       - uses: actions/upload-artifact@v4
         with:
           name: browser-connector-candidate
           path: dist/extension/*.zip
+
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Go formatting
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Install pinned quality tools
+        if: success() || failure()
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+      - name: Lint (uncapped diagnostics)
+        if: success() || failure()
+        run: '"$(go env GOPATH)/bin/golangci-lint" run --max-issues-per-linter=0 --max-same-issues=0'
+      - name: High severity security findings
+        if: success() || failure()
+        run: '"$(go env GOPATH)/bin/gosec" -severity high ./...'
+      - name: Dependency vulnerability check
+        if: success() || failure()
+        run: '"$(go env GOPATH)/bin/govulncheck" ./...'
+      - name: Statement coverage evidence (not branch coverage)
+        if: success() || failure()
+        run: |
+          go test -count=1 -race -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out
+      - name: Upload coverage evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-statement-coverage
+          path: coverage.out
+          if-no-files-found: error
+
+  container-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [docker, podman]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Podman if needed
+        if: matrix.engine == 'podman'
+        run: |
+          if ! command -v podman >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y podman
+          fi
+      - name: Build and verify non-root image
+        env:
+          ENGINE: ${{ matrix.engine }}
+        shell: bash
+        run: |
+          "$ENGINE" build -f deploy/compose/Containerfile -t aegis-ci:local .
+          test "$("$ENGINE" run --rm --network none --entrypoint id aegis-ci:local -u)" = 10001
+          "$ENGINE" run --rm --network none aegis-ci:local --help
+
+  portable-security-tests:
+    name: Portable security tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Validate filesystem confinement and network policy
+        run: go test -count=1 -race -v ./internal/validator
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test native-host installer in isolated fixture directories
+        run: python scripts/test-install-native-host.py
+
+  release-rehearsal:
+    name: Release rehearsal (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build local rehearsal package (not a release)
+        shell: bash
+        run: python scripts/build-release.py --output dist/rehearsal-package
+      - name: Rehearse manual acceptance with isolated fixtures
+        run: python scripts/rehearse-release.py --release-root dist/rehearsal-package --report dist/rehearsal-report.json
+      - name: Upload rehearsal evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rehearsal-evidence-${{ runner.os }}
+          path: dist/rehearsal-report.json
+          if-no-files-found: error

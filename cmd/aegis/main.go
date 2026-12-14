@@ -1,20 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"html/template"
 	"os"
+	"path/filepath"
 
 	"github.com/coppertone/bug-hunter/app/aegis/internal/api"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/connector"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/crawler"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/intel"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/logger"
-	"github.com/coppertone/bug-hunter/app/aegis/internal/recon"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/scanner"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/scrape"
 	"github.com/coppertone/bug-hunter/app/aegis/internal/session"
+	"github.com/coppertone/bug-hunter/app/aegis/internal/validator"
 	"github.com/go-rod/rod"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -207,7 +209,9 @@ func getBrowserOrConnector(headless bool) (*rod.Browser, *connector.Connector, f
 	var err error
 	cleanup := func() {
 		if c != nil {
-			c.Close()
+			if err := c.Close(); err != nil {
+				log.Warn("connector cleanup failed", "error", err)
+			}
 		}
 	}
 
@@ -436,16 +440,15 @@ func scanCmd() *cobra.Command {
 
 			if len(findings) == 0 {
 				log.Info("No security issues found")
-				return nil
 			}
 
 			switch outputFormat {
 			case "console":
 				printFindingsConsole(findings)
 			case "json":
-				outputFindingsJSON(findings, outputFile)
+				return outputFindingsJSON(findings, outputFile)
 			case "html":
-				outputFindingsHTML(findings, outputFile)
+				return outputFindingsHTML(findings, outputFile)
 			default:
 				return fmt.Errorf("unsupported format: %s", outputFormat)
 			}
@@ -470,17 +473,7 @@ func reconCmd() *cobra.Command {
 				return fmt.Errorf("target is required")
 			}
 
-			w2 := recon.NewWeb2Manager()
-			subdomains, _ := w2.DiscoverSubdomains(target)
-			fmt.Printf("Web2 Subdomains: %v\n", subdomains)
-
-			w3 := recon.NewWeb3Manager()
-			// In a real scenario, we'd pull content from a crawl or direct fetch
-			artifacts := w3.AnalyzeContent("Contact us at 0x71C7656EC7ab88b098defB751B7401B5f6d8976F or aegis.eth")
-			fmt.Printf("Web3 Addresses: %v\n", artifacts.Addresses)
-			fmt.Printf("Web3 ENS Names: %v\n", artifacts.ENSNames)
-
-			return nil
+			return fmt.Errorf("target-backed reconnaissance is not implemented; no synthetic findings generated")
 		},
 	}
 	cmd.Flags().StringVar(&target, "target", "", "Target domain or address")
@@ -507,21 +500,32 @@ func printFindingsConsole(findings []scanner.Finding) {
 }
 
 func outputFindingsJSON(findings []scanner.Finding, outputFile string) error {
-	data, _ := json.MarshalIndent(findings, "", "  ")
-	if outputFile != "" {
-		return os.WriteFile(outputFile, data, 0644)
+	if findings == nil {
+		findings = []scanner.Finding{}
 	}
-	fmt.Println(string(data))
-	return nil
+	data, err := json.MarshalIndent(findings, "", "  ")
+	if err != nil {
+		return err
+	}
+	if outputFile != "" {
+		return validator.WriteArtifact(filepath.Dir(outputFile), outputFile, bytes.NewReader(data), 32*1024*1024)
+	}
+	_, err = fmt.Fprintln(os.Stdout, string(data))
+	return err
 }
 
 func outputFindingsHTML(findings []scanner.Finding, outputFile string) error {
 	const tpl = `<html><body><h1>Findings</h1><ul>{{range .}}<li>[{{.Severity}}] {{.Type}} in {{.File}}</li>{{end}}</ul></body></html>`
-	t, _ := template.New("report").Parse(tpl)
+	t, err := template.New("report").Parse(tpl)
+	if err != nil {
+		return err
+	}
 	if outputFile != "" {
-		f, _ := os.Create(outputFile)
-		defer f.Close()
-		return t.Execute(f, findings)
+		var buf bytes.Buffer
+		if err := t.Execute(&buf, findings); err != nil {
+			return err
+		}
+		return validator.WriteArtifact(filepath.Dir(outputFile), outputFile, &buf, 32*1024*1024)
 	}
 	return t.Execute(os.Stdout, findings)
 }

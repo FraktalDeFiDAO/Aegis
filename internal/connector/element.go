@@ -129,7 +129,9 @@ func (e *Element) Property(name string) interface{} {
 	var data struct {
 		Result interface{} `json:"result"`
 	}
-	decodeResult(result, &data)
+	if err := decodeResult(result, &data); err != nil {
+		return nil
+	}
 	return data.Result
 }
 

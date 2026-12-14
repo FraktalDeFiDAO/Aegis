@@ -375,11 +375,16 @@ func renderHTMLWithRod(ctx context.Context, targetURL string, opts Options) (str
 }
 
 func fetchHTML(ctx context.Context, u string, maxBytes int64, insecure bool, ua string, client *http.Client) ([]byte, string, int, string, error) {
+	if insecure {
+		return nil, "", 0, "", fmt.Errorf("insecure TLS is unsupported; configure a trusted CA instead")
+	}
+	if maxBytes <= 0 || maxBytes > 8*1024*1024 {
+		return nil, "", 0, "", fmt.Errorf("invalid HTML size limit")
+	}
 	if client == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
-		if insecure {
-			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-		}
+		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		defer tr.CloseIdleConnections()
 		client = &http.Client{
 			Timeout:   30 * time.Second,
 			Transport: tr,
@@ -403,14 +408,17 @@ func fetchHTML(ctx context.Context, u string, maxBytes int64, insecure bool, ua 
 	if err != nil {
 		return nil, "", 0, "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	ctype := resp.Header.Get("Content-Type")
 	finalURL := resp.Request.URL.String()
 
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return nil, finalURL, resp.StatusCode, ctype, err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, finalURL, resp.StatusCode, ctype, fmt.Errorf("HTML response exceeds size limit")
 	}
 	return b, finalURL, resp.StatusCode, ctype, nil
 }

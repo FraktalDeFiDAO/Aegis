@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,7 +78,11 @@ func assertBridgeCredential(t *testing.T, res Response) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if err := conn.WriteJSON(bridge.Hello{Type: bridge.MsgHello, Client: "extension", Version: bridge.ProtocolVersion, Token: res.Token}); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +102,11 @@ func TestOwnedBridgeStopsOnEOFAndReportsFallbackPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer busy.Close()
+	defer func() {
+		if err := busy.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	port := busy.Addr().(*net.TCPAddr).Port
 	res, stop := runHost(t, Request{Type: "start", Port: port})
 	if res.Type != "ready" || res.Host != "127.0.0.1" || res.Port == port || res.Reused {
@@ -120,7 +132,11 @@ func TestReusedBridgeSurvivesEOF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Stop()
+	defer func() {
+		if err := srv.Stop(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	_, p, _ := net.SplitHostPort(addr)
 	port, _ := strconv.Atoi(p)
 	res, stop := runHost(t, Request{Type: "start", Port: port})
@@ -143,7 +159,11 @@ func TestReusedBridgeDiscoversFallbackPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Stop()
+	defer func() {
+		if err := srv.Stop(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	_, actualPortText, _ := net.SplitHostPort(addr)
 	actualPort, _ := strconv.Atoi(actualPortText)
 	unused, err := net.Listen("tcp", "127.0.0.1:0")
@@ -180,9 +200,70 @@ func TestDiscoveryRejectsOtherServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{"status":"ok"}`) })}
-	go srv.Serve(listener)
-	defer srv.Close()
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("serve fixture: %v", err)
+		}
+	}()
+	defer func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if existingBridge(context.Background(), listener.Addr().String()) {
 		t.Fatal("accepted unrelated HTTP service")
+	}
+}
+
+func TestWriteMessageRejectsOversizedFrame(t *testing.T) {
+	var b bytes.Buffer
+	if err := writeMessage(&b, strings.Repeat("x", maxMessage)); err == nil {
+		t.Fatal("oversized outgoing frame accepted")
+	}
+	if b.Len() != 0 {
+		t.Fatal("partial frame written")
+	}
+}
+
+func TestRuntimeStateRejectsSymlinkAndOversize(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", base)
+	dir := filepath.Join(base, "aegis", "connector")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(base, "other.json")
+	if err := os.WriteFile(target, []byte(`{"addr":"127.0.0.1:9876","token":"not-a-real-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, "runtime.json")
+	if err := os.Symlink(target, statePath); err == nil {
+		if _, err := readRuntimeState(); err == nil {
+			t.Fatal("accepted linked authentication state")
+		}
+		if err := os.Remove(statePath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(statePath, make([]byte, maxMessage+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRuntimeState(); err == nil {
+		t.Fatal("accepted oversized authentication state")
+	}
+}
+
+func TestNativeFrameExactLimit(t *testing.T) {
+	var b bytes.Buffer
+	value := strings.Repeat("x", maxMessage-2)
+	if err := writeMessage(&b, value); err != nil {
+		t.Fatal(err)
+	}
+	if b.Len() != maxMessage+4 {
+		t.Fatalf("unexpected wire length %d", b.Len())
+	}
+	var decoded string
+	if err := readMessage(&b, &decoded); err != nil || decoded != value {
+		t.Fatalf("boundary frame failed: %v", err)
 	}
 }

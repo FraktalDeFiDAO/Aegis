@@ -10,8 +10,8 @@ import (
 type Config struct {
 	Target    string     `yaml:"target"`
 	Instances []Instance `yaml:"instances"`
-	scenarios []Scenario `yaml:"scenarios"` // Lowercase for now, maybe public later if needed
-	Tasks     []Task     `yaml:"tasks"`     // Tasks to execute
+	Scenarios []Scenario `yaml:"scenarios"`
+	Tasks     []Task     `yaml:"tasks"` // Tasks to execute
 }
 
 // Instance defines a browser or HTTP client instance

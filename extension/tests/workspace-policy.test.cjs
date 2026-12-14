@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname,'../background.js'),'utf8');
 const section = (a,b) => source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
+const crypto = require('node:crypto').webcrypto;
 
 test('workspace tab creation uses the group window, and rolls back grouping failures',async()=>{
  const created=[], removed=[];let fail=false;
@@ -62,16 +63,39 @@ test('persisted record redaction catches common secret shapes',()=>{
 
 test('schedule parameters are redacted before persistence',async()=>{
  let stored;
- const context=vm.createContext({SCHEDULES_KEY:'schedules',getStore:async()=>[],setStore:async(_key,value)=>{stored=value},redactObject:value=>JSON.parse(JSON.stringify(value,(key,item)=>/password|token|secret/i.test(key)?'[REDACTED]':item)),chrome:{alarms:{create:()=>{}}},Date,parseInt});
- vm.runInContext(section('async function cmdScheduleCreate','async function cmdScheduleList'),context);
+ const context=vm.createContext({SCHEDULES_KEY:'schedules',getStore:async()=>[],setStore:async(_key,value)=>{stored=value},redactObject:value=>JSON.parse(JSON.stringify(value,(key,item)=>/password|token|secret/i.test(key)?'[REDACTED]':item)),chrome:{alarms:{create:()=>{}}},Date,parseInt,crypto});
+ vm.runInContext(section('let scheduleBusy','async function cmdScheduleList'),context);
  await vm.runInContext("cmdScheduleCreate({name:'test',command:'fill',params:{password:'do-not-store',safe:'ok'}})",context);
  assert.equal(stored[0].params.password,'[REDACTED]');assert.equal(stored[0].params.safe,'ok');
 });
 
 test('scheduled direct commands cannot bypass policy',async()=>{
  const runs=[];let executed=false;
- const context=vm.createContext({SCHEDULES_KEY:'s',getStore:async()=>[{id:'test',enabled:true,command:'click',params:{tabId:4}}],activeTargetSet:{activeTabId:1},emitTaskEvent:()=>{},authorizeCommand:async(command,params,id)=>{assert.equal(id,4);return {allowed:false,reason:'denied'}} ,executeCommand:async()=>{executed=true},appendRun:async r=>runs.push(r),chrome:{},Date});
- vm.runInContext(section('async function runScheduleByAlarm','async function cmdAuditList'),context);
+ const context=vm.createContext({SCHEDULES_KEY:'s',getStore:async()=>[{id:'test',enabled:true,nextRunAt:Date.now()-1,command:'click',params:{tabId:4}}],setStore:async()=>{},crypto,activeTargetSet:{activeTabId:1},emitTaskEvent:()=>{},authorizeCommand:async(command,params,id)=>{assert.equal(id,4);return {allowed:false,reason:'denied'}} ,executeCommand:async()=>{executed=true},appendRun:async r=>runs.push(r),chrome:{},Date});
+ vm.runInContext(section('let scheduleBusy','async function cmdAuditList'),context);
  await vm.runInContext("runScheduleByAlarm('aegis_sched_test')",context);
  assert.equal(executed,false);assert.equal(runs[0].status,'failed');assert.equal(runs[0].reason,'denied');
+});
+
+test('scheduler persists lease before dispatch and prevents overlapping or duplicate alarms', async () => {
+ let stored=[{id:'test',enabled:true,nextRunAt:Date.now()-1,command:'listTabs',intervalMinutes:1}], executed=0;
+ let release; const wait=new Promise(resolve=>{release=resolve});
+ let entered; const started=new Promise(resolve=>{entered=resolve});
+ const context=vm.createContext({SCHEDULES_KEY:'s',getStore:async()=>structuredClone(stored),setStore:async(_k,v)=>{stored=structuredClone(v)},crypto,Date,chrome:{},activeTargetSet:{activeTabId:1},emitTaskEvent:()=>{},authorizeCommand:async()=>({allowed:true}),executeCommand:async()=>{executed++;assert.ok(stored[0].runLease);entered();await wait;return {}},appendRun:async()=>{}});
+ vm.runInContext(section('let scheduleBusy','async function cmdAuditList'),context);
+ const first=vm.runInContext("runScheduleByAlarm('aegis_sched_test')",context);
+ await started;
+ await vm.runInContext("runScheduleByAlarm('aegis_sched_test')",context);
+ release(); await first;
+ await vm.runInContext("runScheduleByAlarm('aegis_sched_test')",context);
+ assert.equal(executed,1);assert.equal(stored[0].runLease,undefined);
+});
+
+test('restart with an uncertain persisted lease disables rather than replays', async () => {
+ let stored=[{id:'test',enabled:true,nextRunAt:Date.now()-1,command:'listTabs',runLease:{id:'old-run'}}], executed=0;
+ const runs=[];
+ const context=vm.createContext({SCHEDULES_KEY:'s',getStore:async()=>structuredClone(stored),setStore:async(_k,v)=>{stored=structuredClone(v)},crypto,Date,chrome:{},emitTaskEvent:()=>{},executeCommand:async()=>{executed++},appendRun:async r=>runs.push(r)});
+ vm.runInContext(section('let scheduleBusy','async function cmdAuditList'),context);
+ await vm.runInContext("runScheduleByAlarm('aegis_sched_test')",context);
+ assert.equal(executed,0);assert.equal(stored[0].enabled,false);assert.equal(runs[0].status,'interrupted');
 });

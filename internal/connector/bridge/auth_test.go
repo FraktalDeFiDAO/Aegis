@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +40,11 @@ func TestWebSocketHelloRequiresTokenForBothClientRoles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.Close()
+			defer func() {
+				if err := conn.Close(); err != nil {
+					t.Errorf("fixture cleanup: %v", err)
+				}
+			}()
 			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 			if err := conn.WriteJSON(Hello{Type: MsgHello, Client: test.client, Version: ProtocolVersion, Token: test.token}); err != nil {
 				t.Fatal(err)
@@ -71,7 +76,11 @@ func TestUnauthenticatedConnectionCannotReplaceController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer authenticated.Close()
+	defer func() {
+		if err := authenticated.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if err := authenticated.WriteJSON(Hello{Type: MsgHello, Client: "aegis", Version: ProtocolVersion, Token: "test-token"}); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +93,11 @@ func TestUnauthenticatedConnectionCannotReplaceController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer attacker.Close()
+	defer func() {
+		if err := attacker.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if err := attacker.WriteJSON(Hello{Type: MsgHello, Client: "aegis", Version: ProtocolVersion}); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +150,11 @@ func TestInfoRequiresBearerToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer resp.Body.Close()
+			defer func() {
+				if err := resp.Body.Close(); err != nil {
+					t.Errorf("fixture cleanup: %v", err)
+				}
+			}()
 			if resp.StatusCode != test.want {
 				t.Fatalf("status=%d, want %d", resp.StatusCode, test.want)
 			}
@@ -147,7 +164,11 @@ func TestInfoRequiresBearerToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("non-sensitive discovery health status=%d", resp.StatusCode)
 	}
@@ -221,8 +242,54 @@ func TestGeneratedTokenRotatesAcrossBridgeRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, _, secondState := start()
-	defer second.Stop()
+	defer func() {
+		if err := second.Stop(); err != nil {
+			t.Errorf("fixture cleanup: %v", err)
+		}
+	}()
 	if firstState.Token == secondState.Token {
 		t.Fatal("bridge restart reused its authentication token")
+	}
+}
+
+func TestOversizedHelloRejected(t *testing.T) {
+	srv := NewServer(ServerConfig{Token: "test-token", RuntimePath: filepath.Join(t.TempDir(), "runtime.json")})
+	addr, err := srv.StartNonBlocking(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Stop() })
+	conn, _, err := websocket.DefaultDialer.Dial("ws://"+addr+"/ws?client=aegis", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteJSON(Hello{Type: MsgHello, Client: "aegis", Version: ProtocolVersion, Token: strings.Repeat("x", maxHelloBytes)}); err != nil {
+		return
+	}
+	_, _, err = conn.ReadMessage()
+	if err == nil {
+		t.Fatal("oversized hello was accepted")
+	}
+}
+
+func TestBridgeStopSignalsBackgroundWorkers(t *testing.T) {
+	srv := NewServer(ServerConfig{Token: "test-token", RuntimePath: filepath.Join(t.TempDir(), "runtime.json")})
+	if _, err := srv.StartNonBlocking(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-srv.stopped:
+	default:
+		t.Fatal("stop did not signal workers")
+	}
+	if err := srv.Stop(); err != nil {
+		t.Fatal(err)
 	}
 }
