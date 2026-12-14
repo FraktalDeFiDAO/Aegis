@@ -313,3 +313,21 @@ No unverified release is approved.
   remain manual acceptance requirements.
 - Check fixture response-write errors instead of silently losing test data.
   Exact-head verification is still required.
+
+### Manual acceptance rehearsal — 2026-12-14
+
+Run 49185372606 at `948d67c` passed the build and container jobs; native
+installer fixtures failed on macOS/Windows because manifest paths were
+canonicalized while fixture expectations used unresolved path aliases.
+Compare resolved paths without relaxing destination identity. Quality
+reported 104 lint diagnostics, 12 HIGH source diagnostics and no dependency
+vulnerabilities.
+
+Add a three-platform release rehearsal job with a complete checksum inventory,
+Chrome and Firefox archive checks, offline permission/document/asset checks,
+synthetic-ID installer dry run, and actual packaged native-host local stdio
+startup, authentication and shutdown. The JSON report explicitly distinguishes
+fixture results from real acceptance. The real store-assigned ID, store
+installation, publisher/legal verification, screenshot human review, live
+Firefox and real browser registration remain outstanding. No public release is
+created and the existing release-candidate quality dependency is unchanged.

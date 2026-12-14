@@ -149,3 +149,35 @@ jobs:
           python-version: "3.12"
       - name: Test native-host installer in isolated fixture directories
         run: python scripts/test-install-native-host.py
+
+  release-rehearsal:
+    name: Release rehearsal (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build local rehearsal package (not a release)
+        shell: bash
+        run: python scripts/build-release.py --output dist/rehearsal-package
+      - name: Rehearse manual acceptance with isolated fixtures
+        run: python scripts/rehearse-release.py --release-root dist/rehearsal-package --report dist/rehearsal-report.json
+      - name: Upload rehearsal evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rehearsal-evidence-${{ runner.os }}
+          path: dist/rehearsal-report.json
+          if-no-files-found: error

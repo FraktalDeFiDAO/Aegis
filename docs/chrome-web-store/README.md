@@ -128,3 +128,27 @@ References checked 2026-11-26:
 - https://developer.chrome.com/docs/webstore/cws-dashboard-listing
 - https://developer.chrome.com/docs/webstore/cws-dashboard-privacy
 - https://developer.chrome.com/docs/webstore/cws-dashboard-test-instructions
+
+## Automated manual-acceptance rehearsal (2026-12-14)
+
+The reusable CI workflow builds local-only packages on Linux, macOS and
+Windows, verifies the complete SHA-256 inventory and both extension archives,
+checks listing/permission documentation and screenshot dimensions, runs the
+installer with a synthetic extension ID in dry-run mode, and exercises the
+packaged native host over real stdio with a temporary local bridge. It tests
+health, unauthorized/authenticated diagnostics and owned shutdown. It uploads
+a JSON report, not a public release. The genuine Chromium fixture tests remain
+a separate gate; they intentionally omit nativeMessaging.
+
+No test uses the publisher account, installs a store extension, writes actual
+browser registration, verifies Windows ACLs, or performs legal/visual review.
+Firefox archive checks do not establish live Firefox behavior. All such gates
+remain explicitly unverified in the rehearsal report. No store submission,
+public tag, branch protection change or release is performed.
+
+Local reproduction:
+
+```sh
+python3 scripts/build-release.py --output dist/rehearsal-package
+python3 scripts/rehearse-release.py --release-root dist/rehearsal-package --report dist/rehearsal-report.json
+```

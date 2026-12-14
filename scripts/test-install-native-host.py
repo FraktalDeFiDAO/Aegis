@@ -28,7 +28,7 @@ class InstallerTests(unittest.TestCase):
             subprocess.run(command, check=True, capture_output=True)
             manifest = json.loads((prefs.parent.parent / "NativeMessagingHosts/com.aegis.bridge.json").read_text())
             self.assertEqual(manifest["allowed_origins"], [f"chrome-extension://{extension_id}/"])
-            self.assertEqual(manifest["path"], str(root / "bin/aegis-native-host"))
+            self.assertEqual(Path(manifest["path"]).resolve(), (root / "bin/aegis-native-host").resolve())
             if os.name != "nt":
                 self.assertEqual((root / "bin/aegis-native-host").stat().st_mode & 0o777, 0o700)
 
@@ -71,7 +71,7 @@ class InstallerTests(unittest.TestCase):
             subprocess.run(command, check=True, capture_output=True)
             manifest = json.loads((root / "config/Google/Chrome/NativeMessagingHosts/com.aegis.bridge.json").read_text())
             self.assertEqual(manifest["allowed_origins"], [f"chrome-extension://{extension_id}/"])
-            self.assertEqual(manifest["path"], str(root / "bin/aegis-native-host"))
+            self.assertEqual(Path(manifest["path"]).resolve(), (root / "bin/aegis-native-host").resolve())
 
     def test_windows_dry_run_reports_hkcu_and_executable(self):
         with tempfile.TemporaryDirectory() as directory:
