@@ -152,3 +152,23 @@ Local reproduction:
 python3 scripts/build-release.py --output dist/rehearsal-package
 python3 scripts/rehearse-release.py --release-root dist/rehearsal-package --report dist/rehearsal-report.json
 ```
+
+### Real native-messaging browser acceptance
+
+A second Linux Chromium integration run loads the unchanged packaged Chrome
+extension, discovers its actual unpacked ID, registers the real native host
+through the installer in an isolated home/config/profile, and waits for the
+extension to start and authenticate to its own bridge without injected tokens
+or a manually started server. It checks default manual policy, popup denial,
+one-time form approval, readback, disconnect and owned discovery cleanup.
+The existing broader fixture test remains unchanged. This is real local
+native-messaging acceptance, not a store-installed extension or Windows/macOS
+browser registration test. Both tests use only local fixture pages.
+
+```sh
+bash scripts/package-extension.sh
+go build -o aegis ./cmd/aegis
+go build -o aegis-native-host ./cmd/aegis-native-host
+AEGIS_TEST_NATIVE_HOST=./aegis-native-host AEGIS_TEST_CHROMIUM=/usr/bin/chromium \
+  node scripts/test-browser-connector.cjs ./aegis
+```

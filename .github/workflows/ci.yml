@@ -53,6 +53,13 @@ jobs:
       - run: node scripts/test-browser-connector.cjs ./aegis
         env:
           AEGIS_TEST_CHROMIUM: ${{ steps.browser.outputs.chrome-path }}
+      - name: Build actual native messaging companion
+        run: go build -mod=readonly -o aegis-native-host ./cmd/aegis-native-host
+      - name: Exercise unchanged packaged extension and native messaging
+        run: node scripts/test-browser-connector.cjs ./aegis
+        env:
+          AEGIS_TEST_CHROMIUM: ${{ steps.browser.outputs.chrome-path }}
+          AEGIS_TEST_NATIVE_HOST: ./aegis-native-host
       - uses: actions/upload-artifact@v4
         with:
           name: browser-connector-candidate
