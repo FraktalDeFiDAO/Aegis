@@ -129,3 +129,12 @@ tests using the running Python executable as a stand-in binary. Installation
 writes use exclusive temporary files and atomic replacement. These tests
 exercise isolated manifest paths and Windows registry dry-run output; they
 do not register a real browser native host or validate Windows ACLs.
+
+## Linux-first acceptance
+
+Initial release and mandatory CI target Linux only. Windows/macOS support and
+packaging are deferred; previous portable fixture passes are historical
+evidence, not current platform certification. The Linux quality gates remain
+mandatory. The real native-messaging browser test uses normal popup approvals
+for sensitive DOM inspection and verifies denial has no side effects, then
+tests explicit reconnect and token rotation. It does not use a real account.

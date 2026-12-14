@@ -172,3 +172,17 @@ go build -o aegis-native-host ./cmd/aegis-native-host
 AEGIS_TEST_NATIVE_HOST=./aegis-native-host AEGIS_TEST_CHROMIUM=/usr/bin/chromium \
   node scripts/test-browser-connector.cjs ./aegis
 ```
+
+### Linux-first release scope (2026-12-14)
+
+The initial supported release is Linux. CI and release-candidate packaging
+target Linux; Windows/macOS code is retained as experimental and their
+acceptance is deferred, not certified. The Linux source, dependency,
+container, coverage and browser gates are unchanged. Chrome/Chromium/Brave
+must be assessed separately; Firefox remains experimental until live tests
+pass. Store publication and legal/publisher review are separate requirements.
+
+The native browser acceptance test explicitly approves DOM inspection using
+the actual popup under the default manual policy. It verifies a denied fill
+does not change the page, then approves a fixture-only fill and readback.
+It also tests UI disconnect/reconnect with a rotated native-host credential.

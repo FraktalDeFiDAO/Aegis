@@ -107,15 +107,22 @@ async function nativeAcceptance(fixtureURL){
  bridge=await RPC.connect('ws://'+state.addr+'/ws?client=aegis',state.token);
  const tabs=await bridge.command('listTabs');
  const tab=tabs.tabs.find(t=>t.url===fixtureURL);assert.ok(tab,'fixture tab missing');
- await until(async()=>{try{return(await bridge.command('querySelector',{selector:'#text',frameId:0},tab.id)).found}catch{return false}},'packaged content script ready');
  const approve=async (command,allow)=>{
   const selector=allow?'.btn-connect':'.btn-disconnect';
   await until(async()=>{
    try{return await popup(`(()=>{const row=[...document.querySelectorAll('#approval-list [data-approval-id]')].find(r=>r.textContent.includes(${JSON.stringify(command+' ·')}));const b=row?.querySelector(${JSON.stringify(selector)});if(!b)return false;b.click();return true})()`)}catch{return false}
   },'real popup '+(allow?'approval':'denial'),10000);
  };
+ // DOM inspection is sensitive under the default policy. Approve it through
+ // the real popup; never poll a gated command while ignoring its denial.
+ const query=bridge.command('querySelector',{selector:'#text',frameId:0},tab.id);
+ await approve('querySelector',true);
+ assert.equal((await query).found,true,'packaged content script not ready after approval');
+ console.log('PASS packaged content script with explicit DOM-read approval');
  const denied=bridge.command('fill',{selector:'#text',frameId:0,value:'denied value'},tab.id);
  const expected=assert.rejects(denied,/permission_denied/);await approve('fill',false);await expected;
+ const unchanged=bridge.command('element.property',{selector:'#text',frameId:0,name:'value'},tab.id);
+ await approve('element.property',true);assert.equal((await unchanged).result,'','denied fill changed page state');
  const fill=bridge.command('fill',{selector:'#text',frameId:0,value:'native acceptance fixture'},tab.id);
  await approve('fill',true);await fill;
  const read=bridge.command('element.property',{selector:'#text',frameId:0,name:'value'},tab.id);
@@ -125,6 +132,23 @@ async function nativeAcceptance(fixtureURL){
  assert.equal(await popup("(()=>{document.querySelector('#btn-disconnect').click();return true})()"),true);
  await until(async()=>{try{await fs.access(statePath);return false}catch(error){return error.code==='ENOENT'}},'native host owned shutdown',20000);
  console.log('PASS popup disconnect and native-owned discovery cleanup');
+ bridge.close();bridge=null;
+ await until(async()=>await popup("document.querySelector('#status-text').textContent==='Disconnected'"),'popup disconnected status');
+ assert.equal(await popup("(()=>{document.querySelector('#btn-connect').click();return true})()"),true);
+ const restarted=await until(async()=>{
+  try{
+   const value=JSON.parse(await fs.readFile(statePath,'utf8'));
+   if(!/^127\.0\.0\.1:\d+$/.test(value.addr)||typeof value.token!=='string'||value.token===state.token)return false;
+   const health=await(await fetch('http://'+value.addr+'/health')).json();
+   return health.extensionConnected?value:false;
+  }catch{return false}
+ },'popup reconnection with rotated native credential',60000);
+ bridge=await RPC.connect('ws://'+restarted.addr+'/ws?client=aegis',restarted.token);
+ await assert.rejects(RPC.connect('ws://'+restarted.addr+'/ws?client=aegis',state.token),/permission_denied|authentication failed/);
+ assert.ok((await bridge.command('listTabs')).tabs.some(t=>t.url===fixtureURL));
+ await popup("(()=>{document.querySelector('#btn-disconnect').click();return true})()");
+ await until(async()=>{try{await fs.access(statePath);return false}catch(error){return error.code==='ENOENT'}},'reconnected native host shutdown',20000);
+ console.log('PASS popup reconnection, credential rotation, stale credential rejection and clean shutdown');
 }
 
 async function main(){

@@ -331,3 +331,21 @@ fixture results from real acceptance. The real store-assigned ID, store
 installation, publisher/legal verification, screenshot human review, live
 Firefox and real browser registration remain outstanding. No public release is
 created and the existing release-candidate quality dependency is unchanged.
+
+### Linux-first acceptance scope — 2026-12-14
+
+Run 49378740718 at `8cc9d4b` passed Go race tests and the broader real
+Chromium fixture suite. The unchanged extension started its real native
+host and authenticated but timed out on a DOM query: querySelector is
+sensitive under the default manual approval policy. The test was polling
+without approving the read. Correct the test to explicitly approve the
+read through the real popup, verify denied writes leave state unchanged,
+and exercise native-host disconnect/reconnect and credential rotation.
+Do not change the production approval policy.
+
+Per the project owner's Linux-only initial scope, restrict the mandatory
+platform matrices and candidate packaging to Linux. Windows/macOS support
+is deferred, not passed. All Linux quality and browser acceptance gates
+remain in force. Latest baseline: 104 lint diagnostics, 12 HIGH source
+diagnostics, no dependency vulnerabilities. The previous Windows packaging
+failure and canceled macOS rehearsal are deferred; no claim of closure.
